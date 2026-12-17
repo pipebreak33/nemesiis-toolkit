@@ -366,9 +366,37 @@ Describe 'Invoke-Main' {
         Should -Invoke Stop-Process -Times 0
     }
 
-    It 'stops when TiWorker is working' {
+    It 'stops when servicing is busy and waiting is off' {
         Mock Get-ServerState { New-State @{ ServicingBusy = $true } }
-        (Get-Result)[0] | Should -Match '^FAILED: servicing in progress'
+        Mock Get-ServicingActivity { 'TiWorker since 20:49' }
+        $Apply = $true; $WaitMinutes = 0
+        (Get-Result)[0] | Should -Match '^FAILED: servicing in progress \(TiWorker since 20:49\)'
+    }
+    It 'waits for busy servicing with -Apply, then repairs' {
+        $script:reads = 0
+        Mock Get-ServerState { $script:reads++; if ($script:reads -eq 1) { New-State @{ ServicingBusy = $true; Errors = @(New-Err '0x80073701') } } else { New-State @{ Errors = @(New-Err '0x80073701') } } }
+        Mock Get-ServicingActivity { 'DISM since 20:31' }
+        Mock Wait-ServicingIdle { $true }
+        Mock Stop-Process {}
+        $Apply = $true; $WaitMinutes = 60
+        (Get-Result)[0] | Should -Match '^FIXED'
+        Should -Invoke Wait-ServicingIdle -Times 1
+        Should -Invoke Invoke-StoreRepair -Times 1
+        Should -Invoke Stop-Process -Times 0
+    }
+    It 'gives up when servicing stays busy' {
+        Mock Get-ServerState { New-State @{ ServicingBusy = $true } }
+        Mock Get-ServicingActivity { 'DISM since 20:31' }
+        Mock Wait-ServicingIdle { $false }
+        $Apply = $true; $WaitMinutes = 60
+        (Get-Result)[0] | Should -Match '^FAILED: servicing still busy after 60 min'
+    }
+    It 'does not wait in a dry run' {
+        Mock Get-ServerState { New-State @{ ServicingBusy = $true; Errors = @(New-Err '0x80073701') } }
+        Mock Get-ServicingActivity { 'TiWorker' }
+        Mock Wait-ServicingIdle { $true }
+        (Get-Result)[0] | Should -Match '^DRY RUN'
+        Should -Invoke Wait-ServicingIdle -Times 0
     }
 
     It 'asks for a restart before repairing' {

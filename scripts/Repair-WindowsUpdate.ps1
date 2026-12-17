@@ -43,6 +43,10 @@
     How many days back to read update errors. Default 30.
 .PARAMETER MinFreeGB
     Free space on the system drive below which a cleanup is run. Default 10.
+.PARAMETER WaitMinutes
+    With -Apply: how long to wait for a running DISM or a working TiWorker,
+    for example an earlier repair, before giving up. Default 60, 0 = do not
+    wait. Set the RMM script timeout above this plus 30 minutes for the repair.
 .PARAMETER CustomField
     Optional NinjaOne text custom field that receives the result line.
 .EXAMPLE
@@ -61,6 +65,7 @@ param(
     [string]$Source,
     [ValidateRange(1, 365)][int]$Days = 30,
     [ValidateRange(1, 500)][int]$MinFreeGB = 10,
+    [ValidateRange(0, 240)][int]$WaitMinutes = 60,
     [string]$CustomField
 )
 
@@ -157,6 +162,33 @@ function Test-ServicingBusy {
     $after = Get-Process TiWorker -ErrorAction SilentlyContinue
     if (-not $after) { return $false }
     return ((($after | Measure-Object CPU -Sum).Sum - $cpu) -gt 0.2)
+}
+
+function Get-ServicingActivity {
+    # Which servicing processes run, and since when, for the progress lines
+    $p = @(Get-Process DismHost, dism, TiWorker -ErrorAction SilentlyContinue | Sort-Object StartTime)
+    if (-not $p.Count) { return 'nothing' }
+    ($p | Group-Object Name | ForEach-Object {
+        $first = $_.Group | Select-Object -First 1
+        if ($first.StartTime) { '{0} since {1:HH:mm}' -f $_.Name, $first.StartTime } else { $_.Name }
+    }) -join ', '
+}
+
+function Wait-ServicingIdle {
+    # Waits for a running DISM or a working TiWorker to finish; never stops them.
+    # Returns $true once idle, $false after the time limit.
+    param([int]$Minutes)
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    $next = Get-Date
+    while (Test-ServicingBusy) {
+        if ((Get-Date) -ge $deadline) { return $false }
+        if ((Get-Date) -ge $next) {
+            Write-Step "waiting: servicing busy ($(Get-ServicingActivity)), up to $Minutes min"
+            $next = (Get-Date).AddMinutes(5)
+        }
+        Start-Sleep -Seconds 30
+    }
+    return $true
 }
 
 function Get-WusaHang {
@@ -434,7 +466,24 @@ function Invoke-Main {
             Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0}, then restart and run the update again, or add the update .cab with dism /Online /Add-Package" -f $state.WusaHung.Id, $state.WusaHung.Started) 1
         }
         if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
-        if ($state.ServicingBusy) { Complete-Run 'FAILED: servicing in progress (DISM or TiWorker is working), wait and run again' 1 }
+        if ($state.ServicingBusy) {
+            $activity = Get-ServicingActivity
+            if (-not $Apply) {
+                Write-Step "note: servicing busy ($activity); with -Apply the script waits for it, up to $WaitMinutes min"
+            }
+            elseif ($WaitMinutes -le 0) {
+                Complete-Run "FAILED: servicing in progress ($activity), wait and run again" 1
+            }
+            else {
+                Write-Step "servicing busy ($activity), most often an earlier repair or update; waiting, never stopping it"
+                if (-not (Wait-ServicingIdle -Minutes $WaitMinutes)) {
+                    Complete-Run "FAILED: servicing still busy after $WaitMinutes min ($(Get-ServicingActivity)), run again later" 1
+                }
+                Write-Step 'servicing idle, reading the state again'
+                $state = Get-ServerState
+                if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
+            }
+        }
 
         $findings = Get-Findings $state
         foreach ($f in $findings) {

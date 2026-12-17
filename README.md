@@ -10,7 +10,7 @@ response and a runbook — December 2026.
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
 ![Windows Server](https://img.shields.io/badge/Windows%20Server-2016%20%7C%202019%20%7C%202022%20%7C%202025-0078D4?logo=windows&logoColor=white)
 ![CVE](https://img.shields.io/badge/CVE-2026--105519%20%7C%202026--142748-B60205)
-![Tests](https://img.shields.io/badge/Pester-56%20tests-brightgreen)
+![Tests](https://img.shields.io/badge/Pester-59%20tests-brightgreen)
 ![Status](https://img.shields.io/badge/status-field%20kit-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -161,6 +161,7 @@ DISM exit codes are shown in hex, with the cause from the catalog.
 | `-Source <wim:path:index>` | none | Repair files from an ISO instead of Windows Update |
 | `-Days <n>` | 30 | How far back to read errors |
 | `-MinFreeGB <n>` | 10 | Free space below which it cleans up |
+| `-WaitMinutes <n>` | 60 | With `-Apply`, wait this long for a running DISM or TiWorker (never stopped); 0 = fail at once |
 | `-CustomField <name>` | none | Write the result line to a NinjaOne text field |
 
 Requires Windows PowerShell 5.1, run as administrator or System.
