@@ -51,7 +51,8 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
 | DISM RestoreHealth waits with no progress, TiWorker CPU time flat | DISM is trying to reach Windows Update and retries every 2 minutes (`0x80080005` in `CBS.log`); it ends with `0x800f0906` after roughly 20 minutes | Let it finish; do not kill it. Then fix the update service or use `-Source`. The repair script refuses to start while a DISM runs. | seen |
 | RestoreHealth ends with `0x800f081f` although Windows Update works | Detection found damaged files (*Corruption detection complete. numCorruptions = 14*) that Windows Update cannot supply (`0x800f0805`), seen with Defender components from the original 2016 release | Patching is not affected. For a clean CheckHealth: mount an ISO of the same edition and language, `Get-WindowsImage -ImagePath E:\sources\install.wim` for the index (Datacenter with Desktop Experience is usually 4), then `-Apply -Source wim:E:\sources\install.wim:4` | seen |
 | A search from PowerShell finds a different number of updates than the automatic scan (13, then 9) | The COM search (`IsInstalled=0 and IsHidden=0`) counts drivers and optional updates differently from the automatic scan; it also writes its own event 26 | Compare like with like; the RMM's own list is the one that matters | seen |
-| The RMM's patch scan started, but no new event 25 or 26 appears and *Last OS patch scan* keeps its old date | The scan is queued in the agent, or the agent has not reached the Windows Update agent yet | Wait 15–20 minutes. Then check the Operational log for an event after the start time: 26 means the scan worked, 25 gives the code. With no event at all, restart the RMM agent service and start the scan again. | expected |
+| The RMM's patch scan started, but no new event 25 or 26 appears and *Last OS patch scan* keeps its old date | The scan is queued in the agent, or the agent has not reached the Windows Update agent yet. Seen: the RMM's scan finished in five minutes without an event of its own in the Operational log, so trust the RMM's activity log first | Wait 15–20 minutes and read the RMM's activity log (*Patching Scan Complete*, with approved, rejected and pending counts). If nothing completes, check the Operational log for event 25 and its code; with no event at all, restart the RMM agent service and start the scan again. | seen |
+| Patch scan complete, but the vulnerability counts in the RMM stay the same | Vulnerabilities come from a separate vulnerability scan, not the patch scan | Wait for the next vulnerability scan, usually within hours | seen |
 | A new `DataStore.edb` of exactly 1 000 MB after a component reset, then a stream of *Session … initialized by client WindowsUpdateAgent* in `CBS.log` | Normal: the database is preallocated, and the first scan after a reset evaluates every update. It takes a while. | Let it finish, then run a patch scan in the RMM | seen |
 | Hash mismatches for `MSFT_Mp*.cdxml` in `CBS.log` (*Hashes for file member … do not match*) | Defender's PowerShell module files on 2016, changed by Defender platform updates outside the component store | Harmless for patching; RestoreHealth repairs them | seen |
 | DISM progress at 1 % for over 10 minutes | Normal. Progress is per package file and moves in steps. | Watch `TiWorker` CPU time and new `CBS.log` lines instead of the bar. | seen |
@@ -133,6 +134,11 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
 ```
 
 Event 19 is an installed update, 20 a failed one.
+
+In the example, the RMM's scan completed five minutes after the start with one
+update approved, none rejected and none pending: the policy left the printer
+drivers out. The vulnerability counts only dropped after the RMM's next
+vulnerability scan.
 
 Following a long DISM run: watch `TiWorker` CPU time and the last line of
 `CBS.log`, not the progress bar. This loop prints a line only when one of
