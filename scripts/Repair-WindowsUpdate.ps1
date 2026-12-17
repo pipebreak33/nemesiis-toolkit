@@ -158,6 +158,20 @@ function Test-ServicingBusy {
     return ((($after | Measure-Object CPU -Sum).Sum - $cpu) -gt 0.2)
 }
 
+function Get-WusaHang {
+    # A wusa that has run for 30 minutes or more while the servicing engine is
+    # idle (TrustedInstaller stopped, no TiWorker) has nothing left to wait for.
+    # Seen when wusa started while CBS was busy with another update: CBS finished,
+    # wusa never handed its package over and stayed open. Reported, never stopped.
+    $old = @(Get-Process wusa -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -and $_.StartTime -lt (Get-Date).AddMinutes(-30) })
+    if (-not $old) { return $null }
+    if (Get-Process TiWorker -ErrorAction SilentlyContinue) { return $null }
+    $ti = Get-Service TrustedInstaller -ErrorAction SilentlyContinue
+    if ($ti -and $ti.Status -eq 'Running') { return $null }
+    $w = $old | Sort-Object StartTime | Select-Object -First 1
+    [pscustomobject]@{ Id = $w.Id; Started = $w.StartTime }
+}
+
 function Get-FreeSpaceGB {
     $drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
     return [math]::Round($drive.FreeSpace / 1GB, 1)
@@ -246,6 +260,7 @@ function Get-ServerState {
         Build         = [int]$cv.CurrentBuildNumber
         Ubr           = [int]$cv.UBR
         WusaRunning   = [bool](Get-Process wusa -ErrorAction SilentlyContinue)
+        WusaHung      = Get-WusaHang
         ServicingBusy = Test-ServicingBusy
         RebootPending = Test-RebootPending
         FileRenames   = @(Get-FileRenamesPending)
@@ -409,6 +424,9 @@ function Invoke-Main {
             $state.Build, $state.Ubr, $state.FreeGB, $state.Store, $state.SecureChannel, @($state.Errors).Count, $Days)
 
         # Never interfere with an installation that is running
+        if ($state.WusaHung) {
+            Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0} and run the update again" -f $state.WusaHung.Id, $state.WusaHung.Started) 1
+        }
         if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
         if ($state.ServicingBusy) { Complete-Run 'FAILED: servicing in progress (DISM or TiWorker is working), wait and run again' 1 }
 

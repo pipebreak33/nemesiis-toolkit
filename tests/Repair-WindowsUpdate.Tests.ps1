@@ -20,7 +20,7 @@ BeforeAll {
     function New-State {
         param([hashtable]$Override = @{})
         $s = [ordered]@{
-            Build = 17763; Ubr = 9625; WusaRunning = $false; ServicingBusy = $false
+            Build = 17763; Ubr = 9625; WusaRunning = $false; WusaHung = $null; ServicingBusy = $false
             RebootPending = $false; FreeGB = 40; Errors = @(); Store = 'healthy'; WuService = 'ok'; SecureChannel = 'ok'
         }
         foreach ($k in $Override.Keys) { $s[$k] = $Override[$k] }
@@ -131,6 +131,29 @@ Describe 'Test-ServicingBusy' {
         Mock Get-Process { [pscustomobject]@{ Name = 'TiWorker'; CPU = 556 } } -ParameterFilter { $Name -contains 'TiWorker' }
         Mock Start-Sleep {}
         Test-ServicingBusy | Should -BeFalse
+    }
+}
+
+Describe 'Get-WusaHang' {
+    BeforeEach {
+        Mock Get-Process { [pscustomobject]@{ Id = 1152; StartTime = (Get-Date).AddMinutes(-45) } } -ParameterFilter { $Name -contains 'wusa' }
+        Mock Get-Process { $null } -ParameterFilter { $Name -contains 'TiWorker' }
+        Mock Get-Service { [pscustomobject]@{ Name = 'TrustedInstaller'; Status = 'Stopped' } }
+    }
+    It 'reports an old wusa while servicing is idle' {
+        (Get-WusaHang).Id | Should -Be 1152
+    }
+    It 'leaves a young wusa alone' {
+        Mock Get-Process { [pscustomobject]@{ Id = 1152; StartTime = (Get-Date).AddMinutes(-10) } } -ParameterFilter { $Name -contains 'wusa' }
+        Get-WusaHang | Should -BeNullOrEmpty
+    }
+    It 'leaves wusa alone while TrustedInstaller runs' {
+        Mock Get-Service { [pscustomobject]@{ Name = 'TrustedInstaller'; Status = 'Running' } }
+        Get-WusaHang | Should -BeNullOrEmpty
+    }
+    It 'leaves wusa alone while TiWorker exists' {
+        Mock Get-Process { [pscustomobject]@{ Name = 'TiWorker'; CPU = 3 } } -ParameterFilter { $Name -contains 'TiWorker' }
+        Get-WusaHang | Should -BeNullOrEmpty
     }
 }
 
@@ -311,6 +334,15 @@ Describe 'Invoke-Main' {
         $r[0] | Should -Match '^FAILED: wusa is installing'
         $r[1] | Should -Be 1
         Should -Invoke Invoke-StoreRepair -Times 0
+    }
+
+    It 'names a hung wusa and how to stop it, but does not stop it' {
+        Mock Stop-Process {}
+        Mock Get-ServerState { New-State @{ WusaRunning = $true; WusaHung = [pscustomobject]@{ Id = 1152; Started = [datetime]'2026-12-17 15:32' } } }
+        $r = Get-Result
+        $r[0] | Should -Match '^FAILED: wusa \(PID 1152\) has waited since 15:32 with servicing idle;.*Stop-Process -Id 1152'
+        $r[1] | Should -Be 1
+        Should -Invoke Stop-Process -Times 0
     }
 
     It 'stops when TiWorker is working' {

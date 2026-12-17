@@ -10,7 +10,7 @@ response and a runbook — December 2026.
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
 ![Windows Server](https://img.shields.io/badge/Windows%20Server-2016%20%7C%202019%20%7C%202022%20%7C%202025-0078D4?logo=windows&logoColor=white)
 ![CVE](https://img.shields.io/badge/CVE-2026--105519%20%7C%202026--142748-B60205)
-![Tests](https://img.shields.io/badge/Pester-48%20tests-brightgreen)
+![Tests](https://img.shields.io/badge/Pester-53%20tests-brightgreen)
 ![Status](https://img.shields.io/badge/status-field%20kit-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -227,7 +227,7 @@ means, and four RMM presets.
 Invoke-Pester ./tests
 ```
 
-48 tests. Windows-only commands are stubbed, so the tests also run on macOS
+53 tests. Windows-only commands are stubbed, so the tests also run on macOS
 and Linux. They cover:
 
 - the error mapping and the order of repairs, and ignoring errors for updates that are installed since;
