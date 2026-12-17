@@ -6,7 +6,7 @@ BeforeAll {
     $script:ScriptPath = Join-Path $PSScriptRoot '..\scripts\Repair-WindowsUpdate.ps1'
 
     # Stubs so the script can be dot-sourced and mocked outside Windows
-    foreach ($name in 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set', 'Get-Service') {
+    foreach ($name in 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set', 'Get-Service', 'Start-Service', 'Set-Service') {
         if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
             New-Item "function:global:$name" -Value { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Rest) } -Force | Out-Null
         }
@@ -168,14 +168,29 @@ Describe 'Get-UpdateServiceState' {
     It 'reports a missing update database' {
         Get-UpdateServiceState | Should -Be 'database missing'
     }
-    It 'reports a service that fails to start' {
+    It 'reports a service that fails to start now' {
         New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
-        Mock Get-WinEvent { [pscustomobject]@{ Id = 7023; Message = 'The Windows Update service terminated with the following error: The specified path is invalid.' } }
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' } }
+        Mock Start-Service { throw 'Service cannot be started' }
         Get-UpdateServiceState | Should -Be 'fails to start'
     }
-    It 'is ok with a database and no failures' {
+    It 'is ok when a stopped service starts (old failures are history)' {
         New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
-        Mock Get-WinEvent { throw 'No events were found' }
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' } }
+        Mock Start-Service { }
+        Get-UpdateServiceState | Should -Be 'ok'
+        Should -Invoke Start-Service -Times 1
+    }
+    It 'reports a disabled service without starting it' {
+        New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Disabled' } }
+        Mock Start-Service { }
+        Get-UpdateServiceState | Should -Be 'disabled'
+        Should -Invoke Start-Service -Times 0
+    }
+    It 'is ok when running' {
+        New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
+        Mock Get-Service { [pscustomobject]@{ Status = 'Running'; StartType = 'Manual' } }
         Get-UpdateServiceState | Should -Be 'ok'
     }
 }
@@ -298,6 +313,12 @@ Describe 'Invoke-ComponentReset' {
         $Source = 'wim:D:\sources\install.wim:4'
         Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
         { Invoke-ComponentReset } | Should -Not -Throw
+    }
+    It 'sets a disabled update service to manual before starting it' {
+        Mock Get-Service { [pscustomobject]@{ Status = 'Running'; StartType = 'Disabled' } }
+        Mock Set-Service {}
+        Invoke-ComponentReset
+        Should -Invoke Set-Service -Times 1 -ParameterFilter { "$Rest $StartupType" -match 'Manual' }
     }
     It 'starts the services again when a rename fails' {
         Mock Rename-Item { throw 'in use' }

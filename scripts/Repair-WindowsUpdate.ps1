@@ -80,6 +80,7 @@ $Catalog = [ordered]@{
     '0x80070490' = @{ Action = 'Store';   Cause = 'element not found in the component store' }
     '0x80070002' = @{ Action = 'Reset';   Cause = 'file not found in the update cache' }
     '0x80070003' = @{ Action = 'Reset';   Cause = 'path not found in the update cache' }
+    '0x80240032' = @{ Action = 'Reset';   Cause = 'scan search criteria rejected (WU_E_INVALID_CRITERIA), seen when the update agent or its database is broken' }
     '0x8024a105' = @{ Action = 'Reset';   Cause = 'Windows Update agent in a bad state' }
     '0x80246007' = @{ Action = 'Reset';   Cause = 'update was not downloaded completely' }
     '0xc8000710' = @{ Action = 'Reset';   Cause = 'Windows Update database ran out of disk space (JET_errDiskFull)' }
@@ -237,13 +238,14 @@ function Get-UpdateServiceState {
     # service then stops at start with "The specified path is invalid".
     $store = Join-Path $env:windir 'SoftwareDistribution\DataStore'
     if ((Test-Path $store) -and -not (Test-Path (Join-Path $store 'DataStore.edb'))) { return 'database missing' }
-    $filter = @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7023, 7024, 7031; StartTime = (Get-Date).AddDays(-1) }
-    try {
-        $failed = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop | Where-Object { $_.Message -match 'Windows Update' } | Select-Object -First 1
-        if ($failed) { return 'fails to start' }
-    }
-    catch { }
-    return 'ok'
+    $svc = Get-Service wuauserv -ErrorAction SilentlyContinue
+    if (-not $svc) { return 'ok' }
+    if ("$($svc.StartType)" -eq 'Disabled') { return 'disabled' }
+    if ("$($svc.Status)" -eq 'Running') { return 'ok' }
+    # Test it live: old start failures in the event log may predate a reset.
+    # Starting is harmless, Windows starts the service on demand anyway.
+    try { Start-Service wuauserv -ErrorAction Stop; return 'ok' }
+    catch { return 'fails to start' }
 }
 
 function Get-SecureChannelState {
@@ -388,6 +390,10 @@ function Invoke-ComponentReset {
         }
     }
     finally {
+        if ("$((Get-Service wuauserv -ErrorAction SilentlyContinue).StartType)" -eq 'Disabled') {
+            Set-Service wuauserv -StartupType Manual
+            Write-Step 'reset: Windows Update service was disabled, set to manual'
+        }
         Write-Step 'reset: starting update services'
         Set-UpdateServices Start
     }

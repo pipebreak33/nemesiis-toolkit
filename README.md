@@ -10,7 +10,7 @@ response and a runbook — December 2026.
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
 ![Windows Server](https://img.shields.io/badge/Windows%20Server-2016%20%7C%202019%20%7C%202022%20%7C%202025-0078D4?logo=windows&logoColor=white)
 ![CVE](https://img.shields.io/badge/CVE-2026--105519%20%7C%202026--142748-B60205)
-![Tests](https://img.shields.io/badge/Pester-53%20tests-brightgreen)
+![Tests](https://img.shields.io/badge/Pester-56%20tests-brightgreen)
 ![Status](https://img.shields.io/badge/status-field%20kit-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
