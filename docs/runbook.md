@@ -21,6 +21,33 @@ server; you do.
 - [ ] A restart window is agreed. 2016 can take about two hours in total.
 - [ ] On a domain controller, another DC is up before you restart it.
 
+## 0. Get the scripts
+
+Server 2016 needs TLS 1.2 turned on first, or the download fails with
+*Could not create SSL/TLS secure channel*.
+
+Download and run in one line (the script runs in its own process, so the
+window stays open; add parameters at the end):
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\Update-IISServer.ps1"; irm https://raw.githubusercontent.com/pipebreak33/iis-nemesiis-response/main/scripts/Update-IISServer.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -RotateKeys -WhatIf
+```
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\Repair-WindowsUpdate.ps1"; irm https://raw.githubusercontent.com/pipebreak33/nemesiis-toolkit/main/scripts/Repair-WindowsUpdate.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f
+```
+
+The rest of this runbook writes `.\<script>.ps1` for short. Already patched? Check the
+build before anything else:
+
+```powershell
+(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR
+```
+
+Fixed builds: 2016 `9784`, 2019 `9625`, 2022 `6019`, 2025 `34034` (or `33922`
+with hotpatch). At or above it, only the .NET check and the key rotation are
+left; the RMM's old findings disappear after a new scan.
+
 ## 1. Dry run
 
 ```powershell

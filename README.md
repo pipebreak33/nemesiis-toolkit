@@ -19,24 +19,29 @@ catalog of the errors met during the response and a runbook.
 
 ## Quick start
 
-On the server, as administrator:
+One line on the server, as administrator. It turns on TLS 1.2 (Windows
+PowerShell 5.1 on Server 2016 uses TLS 1.0 by default and GitHub refuses it),
+downloads the script to `%TEMP%` and runs it in its own process, so the window
+stays open and parameters work.
+
+Diagnose, changes nothing:
 
 ```powershell
-# The patch script
-irm https://raw.githubusercontent.com/pipebreak33/iis-nemesiis-response/main/scripts/Update-IISServer.ps1 -OutFile .\Update-IISServer.ps1
-# The repair script
-irm https://raw.githubusercontent.com/pipebreak33/nemesiis-toolkit/main/scripts/Repair-WindowsUpdate.ps1 -OutFile .\Repair-WindowsUpdate.ps1
-
-.\Update-IISServer.ps1 -RotateKeys -WhatIf      # what would happen
-.\Update-IISServer.ps1 -RotateKeys              # install; restart when told, run again
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\Repair-WindowsUpdate.ps1"; irm https://raw.githubusercontent.com/pipebreak33/nemesiis-toolkit/main/scripts/Repair-WindowsUpdate.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f
 ```
 
-If the update fails:
+Repair: the same line with `-Apply` at the end. Any other parameter goes
+there too, for example `-Apply -Source wim:D:\sources\install.wim:2`.
+
+The patch script from the companion repository, dry run (drop `-WhatIf` to
+install; restart when told, then run again):
 
 ```powershell
-.\Repair-WindowsUpdate.ps1                      # diagnose, changes nothing
-.\Repair-WindowsUpdate.ps1 -Apply               # repair, then run the update again
+[Net.ServicePointManager]::SecurityProtocol='Tls12'; $f="$env:TEMP\Update-IISServer.ps1"; irm https://raw.githubusercontent.com/pipebreak33/iis-nemesiis-response/main/scripts/Update-IISServer.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -RotateKeys -WhatIf
 ```
+
+Order: patch script; if it fails, repair script, then the patch script again.
+The [runbook](docs/runbook.md) has the whole path.
 
 ## Repair-WindowsUpdate.ps1
 

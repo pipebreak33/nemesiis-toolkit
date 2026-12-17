@@ -81,6 +81,7 @@ $Catalog = [ordered]@{
     '0x8024a105' = @{ Action = 'Reset';   Cause = 'Windows Update agent in a bad state' }
     '0x80246007' = @{ Action = 'Reset';   Cause = 'update was not downloaded completely' }
     '0x80070070' = @{ Action = 'Cleanup'; Cause = 'not enough disk space' }
+    '0x80070643' = @{ Action = '';        Cause = 'installation failed (generic), often a Defender definition update'; Hint = 'free space, then Update-MpSignature; for other updates read CBS.log for the real code' }
     '0x80240009' = @{ Action = '';        Cause = 'another installation is in progress'; Hint = 'let it finish, restart, run again; never stop wusa half way' }
     '0x80240016' = @{ Action = '';        Cause = 'install not allowed: servicing busy, restart pending or the RMM patch policy running'; Hint = 'restart, pause the RMM patch policy, run again' }
     '0x80240017' = @{ Action = '';        Cause = 'wusa says not applicable'; Hint = 'on 2016 install the servicing stack first; install the .cab with DISM (Update-IISServer.ps1 does)' }
