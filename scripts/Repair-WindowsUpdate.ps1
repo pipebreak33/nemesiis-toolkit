@@ -116,11 +116,19 @@ function Complete-Run {
 # ------------------------------------------------------------------ state
 
 function Test-RebootPending {
+    # Only servicing and Windows Update decide; they block repairs and installs
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
             'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
     foreach ($k in $keys) { if (Test-Path $k) { return $true } }
+    return $false
+}
+
+function Get-FileRenamesPending {
+    # File renames queued for the next start. Printer drivers and other software
+    # leave these behind, often again after every start; they do not block servicing.
     $pfro = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
-    return [bool]($pfro -and $pfro.PendingFileRenameOperations)
+    if (-not $pfro -or -not $pfro.PendingFileRenameOperations) { return @() }
+    return @($pfro.PendingFileRenameOperations | Where-Object { $_ } | ForEach-Object { $_ -replace '^(\*\d)?\\\?\?\\', '' } | Select-Object -Unique)
 }
 
 function Test-ServicingBusy {
@@ -158,8 +166,9 @@ function Get-UpdateErrors {
 }
 
 function Get-CbsErrors {
-    # CBS.log lines start with a timestamp; only codes from the catalog are kept,
-    # CBS logs many harmless HRESULTs
+    # CBS.log lines start with a timestamp. CBS logs many harmless HRESULTs
+    # (0x80070002 file not found on almost every run), so only the component
+    # store codes are taken from here; the rest come from the update events.
     param([int]$Days)
     $log = Join-Path $env:windir 'Logs\CBS\CBS.log'
     if (-not (Test-Path $log)) { return @() }
@@ -168,7 +177,7 @@ function Get-CbsErrors {
         $m = [regex]::Match($line, '^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}).*HRESULT = (0x[0-9A-Fa-f]{8})')
         if (-not $m.Success -or $m.Groups[1].Value -lt $cutoff) { continue }
         $code = $m.Groups[3].Value.ToLower()
-        if (-not $Catalog.Contains($code)) { continue }
+        if (-not $Catalog.Contains($code) -or $Catalog[$code].Action -ne 'Store') { continue }
         [pscustomobject]@{ Code = $code; Kb = ''; Time = [datetime]"$($m.Groups[1].Value) $($m.Groups[2].Value)"; From = 'CBS.log' }
     }
 }
@@ -203,6 +212,7 @@ function Get-ServerState {
         WusaRunning   = [bool](Get-Process wusa -ErrorAction SilentlyContinue)
         ServicingBusy = Test-ServicingBusy
         RebootPending = Test-RebootPending
+        FileRenames   = @(Get-FileRenamesPending)
         FreeGB        = Get-FreeSpaceGB
         Errors        = @(Get-UpdateErrors -Days $Days) + @(Get-CbsErrors -Days $Days)
         Store         = Test-ComponentStore
@@ -354,6 +364,10 @@ function Invoke-Main {
         $advice = @($findings | Where-Object { -not $_.Action })
 
         if ($state.RebootPending) { Complete-Run 'REBOOT PENDING: restart first, then run again' }
+        if (@($state.FileRenames).Count) {
+            $first = @($state.FileRenames)[0]
+            Write-Step "note: $(@($state.FileRenames).Count) file rename(s) queued for the next start, e.g. $first; not from Windows Update, does not block"
+        }
 
         if (-not $plan.Count) {
             if ($advice.Count) {

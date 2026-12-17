@@ -103,12 +103,13 @@ Describe 'Get-CbsErrors' {
     }
     AfterEach { $env:windir = $script:savedWindir }
 
-    It 'keeps recent catalog codes and drops old or unknown ones' {
+    It 'keeps recent component store codes and drops old, unknown and noisy ones' {
         $today = Get-Date -Format 'yyyy-MM-dd'
         $old = (Get-Date).AddDays(-90).ToString('yyyy-MM-dd')
         @(
             "$today 10:01:02, Error CBS Failed to resolve package [HRESULT = 0x80073701 - ERROR_SXS_ASSEMBLY_MISSING]"
             "$today 10:01:03, Info CBS Something [HRESULT = 0x800f080d - CBS_E_MANIFEST_INVALID_ITEM]"
+            "$today 10:01:04, Info CBS Failed to get file [HRESULT = 0x80070002 - ERROR_FILE_NOT_FOUND]"
             "$old 09:00:00, Error CBS Old failure [HRESULT = 0x80073712 - ERROR_SXS_COMPONENT_STORE_CORRUPT]"
         ) | Set-Content (Join-Path $TestDrive 'Logs/CBS/CBS.log')
         $e = @(Get-CbsErrors -Days 30)
@@ -133,6 +134,17 @@ Describe 'Get-UpdateErrors' {
     It 'returns nothing when there are no events' {
         Mock Get-WinEvent { throw 'No events were found' }
         @(Get-UpdateErrors -Days 30).Count | Should -Be 0
+    }
+}
+
+Describe 'Get-FileRenamesPending' {
+    It 'returns the paths without the prefix and the empty entries' {
+        Mock Get-ItemProperty { [pscustomobject]@{ PendingFileRenameOperations = @('*1\??\C:\Windows\System32\spool\prtprocs\x64\5_hpcpp215.dll', '', '\??\C:\Temp\a.tmp', '') } }
+        Get-FileRenamesPending | Should -Be @('C:\Windows\System32\spool\prtprocs\x64\5_hpcpp215.dll', 'C:\Temp\a.tmp')
+    }
+    It 'is empty when nothing is queued' {
+        Mock Get-ItemProperty { $null }
+        @(Get-FileRenamesPending).Count | Should -Be 0
     }
 }
 
@@ -221,6 +233,13 @@ Describe 'Invoke-Main' {
         $r[0] | Should -Match '^REBOOT PENDING'
         $r[1] | Should -Be 0
         Should -Invoke Invoke-StoreRepair -Times 0
+    }
+
+    It 'does not stop for file renames left by drivers' {
+        Mock Get-ServerState { New-State @{ FileRenames = @('C:\Windows\System32\spool\prtprocs\x64\5_hpcpp215.dll'); Errors = @(New-Err '0x80073701') } }
+        $r = Get-Result
+        $r[0] | Should -Match '^DRY RUN: would run component store repair'
+        Should -Invoke Write-Step -ParameterFilter { $Text -like 'note: 1 file rename*' }
     }
 
     It 'reports OK on a clean server' {

@@ -46,7 +46,9 @@ The [runbook](docs/runbook.md) has the whole path.
 ## Repair-WindowsUpdate.ps1
 
 Reads the server state and the update errors of the last 30 days (event 20
-from the Windows Update client and `HRESULT` codes in `CBS.log`), matches each
+from the Windows Update client, and component store codes in `CBS.log`; CBS
+logs harmless codes such as `0x80070002` on almost every run, so those are
+ignored there), matches each
 code against the [error catalog](docs/errors.md) and plans the repairs:
 
 | Repair | When | What it does |
