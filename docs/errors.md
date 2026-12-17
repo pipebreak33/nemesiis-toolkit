@@ -50,6 +50,8 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
 | Windows Update service does not start: event 7023 *The specified path is invalid*; `Start-Service wuauserv` fails | `C:\Windows\SoftwareDistribution\DataStore\DataStore.edb` is missing (only `DataStore.jfm` and `Logs` left), after the disk was full. The RMM's patch scans and installs have silently stopped since. Patches installed with `wusa` or DISM still work. | Component reset (`-ResetComponents`): rename `SoftwareDistribution`, Windows creates a new database. Check with `Get-Service wuauserv` afterwards, then run a patch scan in the RMM; the first scan is slow. | seen |
 | DISM RestoreHealth waits with no progress, TiWorker CPU time flat | DISM is trying to reach Windows Update and retries every 2 minutes (`0x80080005` in `CBS.log`); it ends with `0x800f0906` after roughly 20 minutes | Let it finish; do not kill it. Then fix the update service or use `-Source`. The repair script refuses to start while a DISM runs. | seen |
 | RestoreHealth ends with `0x800f081f` although Windows Update works | Detection found damaged files (*Corruption detection complete. numCorruptions = 14*) that Windows Update cannot supply (`0x800f0805`), seen with Defender components from the original 2016 release | Patching is not affected. For a clean CheckHealth: mount an ISO of the same edition and language, `Get-WindowsImage -ImagePath E:\sources\install.wim` for the index (Datacenter with Desktop Experience is usually 4), then `-Apply -Source wim:E:\sources\install.wim:4` | seen |
+| A search from PowerShell finds a different number of updates than the automatic scan (13, then 9) | The COM search (`IsInstalled=0 and IsHidden=0`) counts drivers and optional updates differently from the automatic scan; it also writes its own event 26 | Compare like with like; the RMM's own list is the one that matters | seen |
+| The RMM's patch scan started, but no new event 25 or 26 appears and *Last OS patch scan* keeps its old date | The scan is queued in the agent, or the agent has not reached the Windows Update agent yet | Wait 15–20 minutes. Then check the Operational log for an event after the start time: 26 means the scan worked, 25 gives the code. With no event at all, restart the RMM agent service and start the scan again. | expected |
 | A new `DataStore.edb` of exactly 1 000 MB after a component reset, then a stream of *Session … initialized by client WindowsUpdateAgent* in `CBS.log` | Normal: the database is preallocated, and the first scan after a reset evaluates every update. It takes a while. | Let it finish, then run a patch scan in the RMM | seen |
 | Hash mismatches for `MSFT_Mp*.cdxml` in `CBS.log` (*Hashes for file member … do not match*) | Defender's PowerShell module files on 2016, changed by Defender platform updates outside the component store | Harmless for patching; RestoreHealth repairs them | seen |
 | DISM progress at 1 % for over 10 minutes | Normal. Progress is per package file and moves in steps. | Watch `TiWorker` CPU time and new `CBS.log` lines instead of the bar. | seen |
@@ -82,13 +84,19 @@ patch scan six weeks back. What was really going on, in the order it was found:
    tried to reach Windows Update (`0x80080005` every 2 minutes) and ended with
    `0x800f0906`.
 4. **A restart, then `-ResetComponents`, fixed it.** Windows built a new
-   database, the service started, and the first scan found 13 updates.
+   database, the service started, and the first scan found 13 updates. The
+   Defender definitions that had failed for a month installed by themselves
+   within minutes. The rest were MSRT and printer drivers; no cumulative or
+   .NET update was missing, and `Update-IISServer.ps1` confirmed the host as
+   patched.
 5. **The component store is still not clean.** 14 damaged Defender files from
    the original release are not on Windows Update (`0x800f0805`, then
    `0x800f081f`). They need an ISO; patching is not affected.
 6. **Two side findings:** printer drivers kept a file rename queued after every
    start (not a servicing restart), and the print spooler ran on a domain
-   controller.
+   controller, with Windows Update offering it printer drivers. Do not approve
+   driver updates on a domain controller; disable the spooler if it is not a
+   print server.
 
 What to run, in order:
 
@@ -117,6 +125,14 @@ $s | ForEach-Object { '{0,-10} {1}' -f ($_.KBArticleIDs -join ','), $_.Title }
 ```
 
 Then run a patch scan in the RMM; its findings stay stale until it does.
+Check that it reached the host, and what got installed today:
+
+```powershell
+Get-WinEvent -LogName Microsoft-Windows-WindowsUpdateClient/Operational -MaxEvents 3 | Format-Table TimeCreated, Id, Message -Wrap
+Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=19,20; StartTime=(Get-Date).Date} -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, Message -Wrap
+```
+
+Event 19 is an installed update, 20 a failed one.
 
 Following a long DISM run: watch `TiWorker` CPU time and the last line of
 `CBS.log`, not the progress bar. This loop prints a line only when one of
