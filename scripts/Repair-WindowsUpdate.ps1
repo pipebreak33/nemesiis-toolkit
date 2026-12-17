@@ -92,6 +92,7 @@ $Catalog = [ordered]@{
     '0x80240016' = @{ Action = '';        Cause = 'install not allowed: servicing busy, restart pending or the RMM patch policy running'; Hint = 'restart, pause the RMM patch policy, run again' }
     '0x80240017' = @{ Action = '';        Cause = 'wusa says not applicable'; Hint = 'on 2016 install the servicing stack first; install the .cab with DISM (Update-IISServer.ps1 does)' }
     '0x80070776' = @{ Action = '';        Cause = 'CBS worker session failed'; Hint = 'restart and run again' }
+    '0x800706be' = @{ Action = '';        Cause = 'RPC call failed: the installer lost its connection to the update service, e.g. a restart or service crash mid-install'; Hint = 'restart and run the update again; if it repeats, run with -ResetComponents' }
     '0x800f0922' = @{ Action = '';        Cause = 'update could not be committed: servicing stack, System Reserved partition or a pending restart'; Hint = 'restart; on 2016 install the latest servicing stack first' }
     '0x80070032' = @{ Action = '';        Cause = 'an .msu was passed to DISM or Add-WindowsPackage'; Hint = 'expand the .msu and add the inner .cab' }
     '0x80072efe' = @{ Action = '';        Cause = 'connection to the update server dropped'; Hint = 'check proxy and firewall for the Microsoft Update endpoints' }
@@ -263,7 +264,13 @@ function Get-Findings {
     param($State)
     $findings = New-Object System.Collections.Generic.List[object]
     $seen = @{}
+    $script:Resolved = New-Object System.Collections.Generic.List[string]
     foreach ($e in ($State.Errors | Sort-Object Time -Descending)) {
+        # An error for an update that is installed now is history, not a problem
+        if ($e.Kb -and (Get-HotFix -Id $e.Kb -ErrorAction SilentlyContinue)) {
+            if (-not $script:Resolved.Contains("$($e.Code) $($e.Kb)")) { $script:Resolved.Add("$($e.Code) $($e.Kb)") }
+            continue
+        }
         if ($seen.ContainsKey($e.Code)) { continue }
         $seen[$e.Code] = $true
         $known = $Catalog[$e.Code]
@@ -409,6 +416,9 @@ function Invoke-Main {
         foreach ($f in $findings) {
             Write-Step "found: $($f.Text)"
             if ($f.Hint) { Write-Step "       -> $($f.Hint)" }
+        }
+        if ($script:Resolved.Count) {
+            Write-Step "note: ignored $($script:Resolved -join ', '): the update has been installed since"
         }
         $plan = Get-Plan $findings
         $advice = @($findings | Where-Object { -not $_.Action })

@@ -46,6 +46,19 @@ Describe 'Get-Findings' {
         $f[0].Hint | Should -Match 'never stop wusa'
     }
 
+    It 'ignores an error for an update that is installed now' {
+        Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143582' } }
+        $f = Get-Findings (New-State @{ Errors = @(New-Err '0x800706be' 'KB5143582') })
+        $f.Count | Should -Be 0
+        $script:Resolved | Should -Be @('0x800706be KB5143582')
+    }
+
+    It 'keeps an error for an update that is still missing' {
+        $f = Get-Findings (New-State @{ Errors = @(New-Err '0x800706be' 'KB5143582') })
+        $f[0].Text | Should -Match 'RPC call failed'
+        $f[0].Hint | Should -Match 'ResetComponents'
+    }
+
     It 'reports unknown codes' {
         $f = Get-Findings (New-State @{ Errors = @(New-Err '0x8badf00d') })
         $f[0].Text | Should -Match 'not in the catalog'
