@@ -6,10 +6,13 @@ BeforeAll {
     $script:ScriptPath = Join-Path $PSScriptRoot '..\scripts\Repair-WindowsUpdate.ps1'
 
     # Stubs so the script can be dot-sourced and mocked outside Windows
-    foreach ($name in 'Get-WinEvent', 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set') {
+    foreach ($name in 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set', 'Get-Service') {
         if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
-            New-Item "function:global:$name" -Value { param() } -Force | Out-Null
+            New-Item "function:global:$name" -Value { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Rest) } -Force | Out-Null
         }
+    }
+    if (-not (Get-Command Get-WinEvent -ErrorAction SilentlyContinue)) {
+        function global:Get-WinEvent { [CmdletBinding()] param([hashtable]$FilterHashtable, [string]$LogName, [int]$MaxEvents) }
     }
 
     . $script:ScriptPath
@@ -18,7 +21,7 @@ BeforeAll {
         param([hashtable]$Override = @{})
         $s = [ordered]@{
             Build = 17763; Ubr = 9625; WusaRunning = $false; ServicingBusy = $false
-            RebootPending = $false; FreeGB = 40; Errors = @(); Store = 'healthy'; SecureChannel = 'ok'
+            RebootPending = $false; FreeGB = 40; Errors = @(); Store = 'healthy'; WuService = 'ok'; SecureChannel = 'ok'
         }
         foreach ($k in $Override.Keys) { $s[$k] = $Override[$k] }
         [pscustomobject]$s
@@ -62,6 +65,16 @@ Describe 'Get-Findings' {
         (Get-Findings (New-State @{ Store = 'corrupt' }))[0].Action | Should -Be 'Store'
     }
 
+    It 'resets the components when the update service is broken' {
+        $f = Get-Findings (New-State @{ WuService = 'database missing' })
+        $f[0].Action | Should -Be 'Reset'
+        $f[0].Text | Should -Match 'database missing'
+    }
+
+    It 'resets the components for a broken update database' {
+        (Get-Findings (New-State @{ Errors = @(New-Err '0xc80001fe' -From 'scan') }))[0].Action | Should -Be 'Reset'
+    }
+
     It 'advises on a broken secure channel' {
         $f = Get-Findings (New-State @{ SecureChannel = 'broken' })
         $f[0].Code | Should -Be 'channel'
@@ -93,6 +106,47 @@ Describe 'Get-Plan' {
     It 'is empty with only advice' {
         @(Get-Plan @([pscustomobject]@{ Action = '' })).Count | Should -Be 0
     }
+}
+
+Describe 'Test-ServicingBusy' {
+    It 'is busy while DISM runs, even when it only waits' {
+        Mock Get-Process { [pscustomobject]@{ Name = 'DismHost'; CPU = 2 } } -ParameterFilter { $Name -contains 'DismHost' }
+        Test-ServicingBusy | Should -BeTrue
+    }
+    It 'is not busy with an idle TiWorker' {
+        Mock Get-Process { $null } -ParameterFilter { $Name -contains 'DismHost' }
+        Mock Get-Process { [pscustomobject]@{ Name = 'TiWorker'; CPU = 556 } } -ParameterFilter { $Name -contains 'TiWorker' }
+        Mock Start-Sleep {}
+        Test-ServicingBusy | Should -BeFalse
+    }
+}
+
+Describe 'Get-UpdateServiceState' {
+    BeforeEach {
+        $script:savedWindir = $env:windir
+        $env:windir = $TestDrive
+        New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore') -ItemType Directory -Force | Out-Null
+    }
+    AfterEach { $env:windir = $script:savedWindir }
+
+    It 'reports a missing update database' {
+        Get-UpdateServiceState | Should -Be 'database missing'
+    }
+    It 'reports a service that fails to start' {
+        New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
+        Mock Get-WinEvent { [pscustomobject]@{ Id = 7023; Message = 'The Windows Update service terminated with the following error: The specified path is invalid.' } }
+        Get-UpdateServiceState | Should -Be 'fails to start'
+    }
+    It 'is ok with a database and no failures' {
+        New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
+        Mock Get-WinEvent { throw 'No events were found' }
+        Get-UpdateServiceState | Should -Be 'ok'
+    }
+}
+
+Describe 'Format-Code' {
+    It 'shows signed exit codes as hex' { Format-Code -2146498298 | Should -Be '0x800f0906' }
+    It 'keeps small exit codes' { Format-Code 3010 | Should -Be '3010' }
 }
 
 Describe 'Get-CbsErrors' {
@@ -131,6 +185,13 @@ Describe 'Get-UpdateErrors' {
         $e[0].Code | Should -Be '0x80073701'
         $e[0].Kb | Should -Be 'KB5126868'
     }
+    It 'reads scan failures from the Operational log' {
+        Mock Get-WinEvent { [pscustomobject]@{ Id = 25; TimeCreated = (Get-Date); Message = 'Windows Update failed to check for updates with error 0xC80001FE.' } } -ParameterFilter { $FilterHashtable.Id -eq 25 }
+        Mock Get-WinEvent { throw 'No events were found' } -ParameterFilter { $FilterHashtable.Id -eq 20 }
+        $e = @(Get-UpdateErrors -Days 30)
+        $e[0].Code | Should -Be '0xc80001fe'
+        $e[0].From | Should -Be 'scan'
+    }
     It 'returns nothing when there are no events' {
         Mock Get-WinEvent { throw 'No events were found' }
         @(Get-UpdateErrors -Days 30).Count | Should -Be 0
@@ -163,7 +224,13 @@ Describe 'Invoke-StoreRepair' {
         $Source = $null
         Mock Invoke-Dism { [pscustomobject]@{ ExitCode = 0x800f081f; Output = '' } }
         Mock Write-Step {}
-        { Invoke-StoreRepair } | Should -Throw '*-Source*'
+        { Invoke-StoreRepair } | Should -Throw '*0x800f081f*-Source*'
+    }
+    It 'explains a failed download of repair files' {
+        $Source = $null
+        Mock Invoke-Dism { [pscustomobject]@{ ExitCode = -2146498298; Output = '' } }
+        Mock Write-Step {}
+        { Invoke-StoreRepair } | Should -Throw 'DISM RestoreHealth 0x800f0906; repair source files could not be downloaded*-ResetComponents*'
     }
 }
 
@@ -175,6 +242,7 @@ Describe 'Invoke-ComponentReset' {
         New-Item (Join-Path $TestDrive 'System32/catroot2') -ItemType Directory -Force | Out-Null
         Mock Set-UpdateServices {}
         Mock Write-Step {}
+        Mock Get-Service { [pscustomobject]@{ Status = 'Running' } }
     }
     AfterEach { $env:windir = $script:savedWindir }
 
@@ -184,6 +252,16 @@ Describe 'Invoke-ComponentReset' {
         @(Get-ChildItem $TestDrive -Filter 'SoftwareDistribution.bak-*').Count | Should -Be 1
         @(Get-ChildItem (Join-Path $TestDrive 'System32') -Filter 'catroot2.bak-*').Count | Should -Be 1
         Should -Invoke Set-UpdateServices -Times 1 -ParameterFilter { $To -eq 'Start' }
+    }
+    It 'fails when the update service still does not start' {
+        $Source = $null
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
+        { Invoke-ComponentReset } | Should -Throw '*still does not start*'
+    }
+    It 'continues with -Source when the update service does not start' {
+        $Source = 'wim:D:\sources\install.wim:4'
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
+        { Invoke-ComponentReset } | Should -Not -Throw
     }
     It 'starts the services again when a rename fails' {
         Mock Rename-Item { throw 'in use' }
@@ -210,6 +288,7 @@ Describe 'Invoke-Main' {
         Mock Invoke-StoreRepair {}
         Mock Test-RebootPending { $false }
         $Apply = $false
+        $Source = $null
     }
 
 

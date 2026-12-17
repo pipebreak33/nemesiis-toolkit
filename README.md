@@ -54,13 +54,13 @@ code against the [error catalog](docs/errors.md) and plans the repairs:
 | Repair | When | What it does |
 |---|---|---|
 | Disk cleanup | Less than 10 GB free, or `0x80070070` | `DISM /StartComponentCleanup` (no `/ResetBase`, updates stay uninstallable), clears the download cache and temp files older than 7 days |
-| Component reset | `0x80070002`, `0x80070003`, `0x8024a105`, `0x80246007`, or `-ResetComponents` | Stops the update services, renames `SoftwareDistribution` and `catroot2`, starts them again |
+| Component reset | The Windows Update service does not start or its database is missing, `0xC8000710`, `0xC80001FE`, `0x80070002`, `0x80070003`, `0x8024a105`, `0x80246007`, or `-ResetComponents` | Stops the update services, renames `SoftwareDistribution` and `catroot2`, starts them again |
 | Component store repair | `0x80073701`, `0x80073712`, `0x800f081f`, `0x800f0831`, `0x80070490`, DISM CheckHealth reports damage, or `-RepairComponentStore` | `DISM /RestoreHealth` (with `-Source` and `/LimitAccess` if given), then `sfc /scannow` |
 
 What it deliberately does not do:
 
 - **Restart the server.** It tells you when a restart is needed.
-- **Stop a running `wusa` or a working `TiWorker`.** Killing an installation
+- **Stop a running `wusa`, DISM or a working `TiWorker`.** Killing an installation
   left `0x80240009` and a 15-minute restart during the response. It waits.
 - **Repair what needs a human:** network access to Microsoft Update, a broken
   secure channel to the domain (needs a domain account), a missing servicing

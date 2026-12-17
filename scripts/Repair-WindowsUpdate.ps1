@@ -10,12 +10,13 @@
 
     Repairs, in this order and only when a finding calls for them:
       1. Disk cleanup         low free space or 0x80070070
-      2. Component reset      broken update database or download cache
+      2. Component reset      broken or missing update database (the Windows
+                              Update service does not start), download cache
       3. Component store      0x80073701, 0x80073712, 0x800f081f and similar,
                               or DISM CheckHealth reporting corruption:
                               DISM RestoreHealth, then SFC
 
-    Never restarts the server and never stops a running wusa or TiWorker:
+    Never restarts the server and never stops a running wusa, DISM or TiWorker:
     stopping an installation half way leaves 0x80240009 and a long restart.
     Problems it cannot fix (network, secure channel, a missing servicing
     stack) are reported with the next step.
@@ -80,7 +81,11 @@ $Catalog = [ordered]@{
     '0x80070003' = @{ Action = 'Reset';   Cause = 'path not found in the update cache' }
     '0x8024a105' = @{ Action = 'Reset';   Cause = 'Windows Update agent in a bad state' }
     '0x80246007' = @{ Action = 'Reset';   Cause = 'update was not downloaded completely' }
+    '0xc8000710' = @{ Action = 'Reset';   Cause = 'Windows Update database ran out of disk space (JET_errDiskFull)' }
+    '0xc80001fe' = @{ Action = 'Reset';   Cause = 'Windows Update database log could not be written (JET_errLogWriteFail), usually after a full disk' }
     '0x80070070' = @{ Action = 'Cleanup'; Cause = 'not enough disk space' }
+    '0x800f0906' = @{ Action = '';        Cause = 'repair source files could not be downloaded (CBS_E_DOWNLOAD_FAILURE)'; Hint = 'Windows Update has to work for this: run with -ResetComponents, or use -Source with an ISO' }
+    '0x80080005' = @{ Action = '';        Cause = 'the Windows Update service did not start for CBS (CO_E_SERVER_EXEC_FAILURE)'; Hint = 'check that wuauserv starts; run with -ResetComponents' }
     '0x80070643' = @{ Action = '';        Cause = 'installation failed (generic), often a Defender definition update'; Hint = 'free space, then Update-MpSignature; for other updates read CBS.log for the real code' }
     '0x80240009' = @{ Action = '';        Cause = 'another installation is in progress'; Hint = 'let it finish, restart, run again; never stop wusa half way' }
     '0x80240016' = @{ Action = '';        Cause = 'install not allowed: servicing busy, restart pending or the RMM patch policy running'; Hint = 'restart, pause the RMM patch policy, run again' }
@@ -94,6 +99,13 @@ $Catalog = [ordered]@{
 }
 
 # ------------------------------------------------------------------ output
+
+function Format-Code {
+    # Exit codes come back as signed ints (-2146498298); the catalog uses hex
+    param([int]$Code)
+    if ($Code -ge 0 -and $Code -lt 0x10000) { return "$Code" }
+    return '0x{0:x8}' -f $Code
+}
 
 function Write-Step { param([string]$Text) Write-Output ('  {0:HH:mm:ss}  {1}' -f (Get-Date), $Text) }
 
@@ -132,7 +144,9 @@ function Get-FileRenamesPending {
 }
 
 function Test-ServicingBusy {
-    # An idle TiWorker lingers after servicing; only a working one blocks
+    # A running DISM blocks, even when it only waits (for example on Windows
+    # Update). An idle TiWorker lingers after servicing; only a working one blocks.
+    if (Get-Process DismHost, dism -ErrorAction SilentlyContinue) { return $true }
     $before = Get-Process TiWorker -ErrorAction SilentlyContinue
     if (-not $before) { return $false }
     $cpu = ($before | Measure-Object CPU -Sum).Sum
@@ -148,11 +162,17 @@ function Get-FreeSpaceGB {
 }
 
 function Get-UpdateErrors {
-    # Event 20 = installation failure, with the HRESULT and the KB in the text
+    # Event 20 in System = installation failure, with the HRESULT and the KB.
+    # Event 25 in the client's Operational log = scan failure, which is where a
+    # broken update database shows up.
     param([int]$Days)
-    $filter = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 20; StartTime = (Get-Date).AddDays(-$Days) }
-    try { $events = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop }
-    catch { return @() }  # no matching events also lands here
+    $since = (Get-Date).AddDays(-$Days)
+    $filters = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 20; StartTime = $since },
+               @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = 25; StartTime = $since }
+    $events = foreach ($f in $filters) {
+        try { Get-WinEvent -FilterHashtable $f -ErrorAction Stop }
+        catch { }  # no matching events also lands here
+    }
     foreach ($e in $events) {
         $code = [regex]::Match($e.Message, '0x[0-9A-Fa-f]{8}').Value
         if (-not $code) { continue }
@@ -160,7 +180,7 @@ function Get-UpdateErrors {
             Code = $code.ToLower()
             Kb   = [regex]::Match($e.Message, 'KB\d{6,8}').Value
             Time = $e.TimeCreated
-            From = 'event'
+            From = $(if ($e.Id -eq 25) { 'scan' } else { 'event' })
         }
     }
 }
@@ -196,6 +216,20 @@ function Test-ComponentStore {
     return 'unknown'
 }
 
+function Get-UpdateServiceState {
+    # The update database (DataStore.edb) can be lost after a full disk; the
+    # service then stops at start with "The specified path is invalid".
+    $store = Join-Path $env:windir 'SoftwareDistribution\DataStore'
+    if ((Test-Path $store) -and -not (Test-Path (Join-Path $store 'DataStore.edb'))) { return 'database missing' }
+    $filter = @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7023, 7024, 7031; StartTime = (Get-Date).AddDays(-1) }
+    try {
+        $failed = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop | Where-Object { $_.Message -match 'Windows Update' } | Select-Object -First 1
+        if ($failed) { return 'fails to start' }
+    }
+    catch { }
+    return 'ok'
+}
+
 function Get-SecureChannelState {
     $cs = Get-CimInstance Win32_ComputerSystem
     if (-not $cs.PartOfDomain) { return 'n/a' }
@@ -216,6 +250,7 @@ function Get-ServerState {
         FreeGB        = Get-FreeSpaceGB
         Errors        = @(Get-UpdateErrors -Days $Days) + @(Get-CbsErrors -Days $Days)
         Store         = Test-ComponentStore
+        WuService     = Get-UpdateServiceState
         SecureChannel = Get-SecureChannelState
     }
 }
@@ -252,6 +287,10 @@ function Get-Findings {
     if ($State.Store -eq 'corrupt') {
         $findings.Add([pscustomobject]@{ Code = 'store'; Action = 'Store'; Hint = ''
             Text = 'DISM CheckHealth reports a damaged component store' })
+    }
+    if ($State.WuService -and $State.WuService -ne 'ok') {
+        $findings.Add([pscustomobject]@{ Code = 'wuservice'; Action = 'Reset'; Hint = ''
+            Text = "Windows Update service: $($State.WuService); no scans, no downloads, and DISM cannot fetch repair files" })
     }
     if ($ResetComponents) {
         $findings.Add([pscustomobject]@{ Code = 'manual'; Action = 'Reset'; Hint = ''; Text = 'component reset requested (-ResetComponents)' })
@@ -292,7 +331,7 @@ function Invoke-Cleanup {
     $before = Get-FreeSpaceGB
     Write-Step 'cleanup: DISM StartComponentCleanup (keeps the ability to uninstall updates)'
     $r = Invoke-Dism '/Online', '/Cleanup-Image', '/StartComponentCleanup'
-    if ($r.ExitCode -notin 0, 3010) { Write-Step "cleanup: DISM exit code $($r.ExitCode), continuing" }
+    if ($r.ExitCode -notin 0, 3010) { Write-Step "cleanup: DISM exit code $(Format-Code $r.ExitCode), continuing" }
     Write-Step 'cleanup: update download cache and Windows temp files older than 7 days'
     Set-UpdateServices Stop
     try {
@@ -317,14 +356,22 @@ function Invoke-ComponentReset {
     try {
         foreach ($dir in (Join-Path $env:windir 'SoftwareDistribution'), (Join-Path $env:windir 'System32\catroot2')) {
             if (Test-Path $dir) {
-                Rename-Item $dir "$(Split-Path $dir -Leaf).bak-$stamp"
-                Write-Step "reset: renamed $dir to .bak-$stamp"
+                # A second reset in the same minute must not collide with the first
+                $name = "$(Split-Path $dir -Leaf).bak-$stamp"; $n = 1
+                while (Test-Path (Join-Path (Split-Path $dir) $name)) { $name = "$(Split-Path $dir -Leaf).bak-$stamp-$n"; $n++ }
+                Rename-Item $dir $name
+                Write-Step "reset: renamed $dir to $name"
             }
         }
     }
     finally {
         Write-Step 'reset: starting update services'
         Set-UpdateServices Start
+    }
+    if ((Get-Service wuauserv).Status -ne 'Running') {
+        $msg = 'Windows Update service still does not start after the reset; see event 7023 in the System log'
+        if (-not $Source) { throw "$msg, or repair the store with -Source and an ISO" }
+        Write-Step "reset: $msg; continuing with -Source"
     }
 }
 
@@ -335,7 +382,9 @@ function Invoke-StoreRepair {
     $r = Invoke-Dism $dismArgs
     if ($r.ExitCode -notin 0, 3010) {
         $hint = if ($Source) { 'check that the ISO matches the build, or do an in-place repair' } else { 'run again with -Source and an ISO of the same build' }
-        throw "DISM RestoreHealth exit code $($r.ExitCode); $hint"
+        $code = Format-Code $r.ExitCode
+        if ($Catalog.Contains($code) -and $Catalog[$code].Hint) { $hint = "$($Catalog[$code].Cause); $($Catalog[$code].Hint)" }
+        throw "DISM RestoreHealth $code; $hint"
     }
     Write-Step 'store: SFC /scannow'
     & sfc.exe /scannow | Out-Null
@@ -353,7 +402,7 @@ function Invoke-Main {
 
         # Never interfere with an installation that is running
         if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
-        if ($state.ServicingBusy) { Complete-Run 'FAILED: servicing in progress (TiWorker is working), wait and run again' 1 }
+        if ($state.ServicingBusy) { Complete-Run 'FAILED: servicing in progress (DISM or TiWorker is working), wait and run again' 1 }
 
         $findings = Get-Findings $state
         foreach ($f in $findings) {
