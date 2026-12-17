@@ -160,9 +160,9 @@ function Test-ServicingBusy {
 
 function Get-WusaHang {
     # A wusa that has run for 30 minutes or more while the servicing engine is
-    # idle (TrustedInstaller stopped, no TiWorker) has nothing left to wait for.
-    # Seen when wusa started while CBS was busy with another update: CBS finished,
-    # wusa never handed its package over and stayed open. Reported, never stopped.
+    # idle (TrustedInstaller stopped, no TiWorker) is stuck in its applicability
+    # search through the Windows Update agent and never hands its package to CBS.
+    # Seen on 2016, with and without another update running. Reported, never stopped.
     $old = @(Get-Process wusa -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -and $_.StartTime -lt (Get-Date).AddMinutes(-30) })
     if (-not $old) { return $null }
     if (Get-Process TiWorker -ErrorAction SilentlyContinue) { return $null }
@@ -425,7 +425,7 @@ function Invoke-Main {
 
         # Never interfere with an installation that is running
         if ($state.WusaHung) {
-            Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0} and run the update again" -f $state.WusaHung.Id, $state.WusaHung.Started) 1
+            Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0}, then restart and run the update again, or add the update .cab with dism /Online /Add-Package" -f $state.WusaHung.Id, $state.WusaHung.Started) 1
         }
         if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
         if ($state.ServicingBusy) { Complete-Run 'FAILED: servicing in progress (DISM or TiWorker is working), wait and run again' 1 }

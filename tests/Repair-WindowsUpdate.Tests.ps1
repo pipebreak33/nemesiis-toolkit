@@ -340,7 +340,7 @@ Describe 'Invoke-Main' {
         Mock Stop-Process {}
         Mock Get-ServerState { New-State @{ WusaRunning = $true; WusaHung = [pscustomobject]@{ Id = 1152; Started = [datetime]'2026-12-17 15:32' } } }
         $r = Get-Result
-        $r[0] | Should -Match '^FAILED: wusa \(PID 1152\) has waited since 15:32 with servicing idle;.*Stop-Process -Id 1152'
+        $r[0] | Should -Match '^FAILED: wusa \(PID 1152\) has waited since 15:32 with servicing idle;.*Stop-Process -Id 1152.*dism /Online /Add-Package'
         $r[1] | Should -Be 1
         Should -Invoke Stop-Process -Times 0
     }
