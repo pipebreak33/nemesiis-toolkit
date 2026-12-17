@@ -74,7 +74,8 @@ $Stopwatch = [Diagnostics.Stopwatch]::StartNew()
 $Catalog = [ordered]@{
     '0x80073701' = @{ Action = 'Store';   Cause = 'component store damaged (ERROR_SXS_ASSEMBLY_MISSING)' }
     '0x80073712' = @{ Action = 'Store';   Cause = 'component store damaged (ERROR_SXS_COMPONENT_STORE_CORRUPT)' }
-    '0x800f081f' = @{ Action = 'Store';   Cause = 'repair source files not found (CBS_E_SOURCE_MISSING)'; Hint = 'use -Source with an ISO of the same build' }
+    '0x800f081f' = @{ Action = 'Store';   Cause = 'repair source files not found (CBS_E_SOURCE_MISSING)'; Hint = 'use -Source with an ISO of the same edition and language; Windows Update does not carry every original file' }
+    '0x800f0805' = @{ Action = '';        Cause = 'Windows Update has no repair payload for a damaged component (often Defender files from the original 2016 release)'; Hint = 'use -Source with an ISO of the same edition and language' }
     '0x800f0831' = @{ Action = 'Store';   Cause = 'a previous update is missing from the component store' }
     '0x80070490' = @{ Action = 'Store';   Cause = 'element not found in the component store' }
     '0x80070002' = @{ Action = 'Reset';   Cause = 'file not found in the update cache' }
