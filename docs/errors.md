@@ -1,0 +1,57 @@
+# Error catalog
+
+Every problem met while patching Windows Server against the December 2026 IIS
+and .NET Framework flaws, with the fix that worked. **Seen** means it happened
+on a production host during the response; **expected** means it is common
+enough on Windows Server to plan for. The *Script* column says what
+[`Repair-WindowsUpdate.ps1`](../scripts/Repair-WindowsUpdate.ps1) does about it.
+
+Find the code first: the result line of the update script, event 20 from
+`WindowsUpdateClient` in the System log, or `HRESULT =` in
+`C:\Windows\Logs\CBS\CBS.log`.
+
+```powershell
+Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=20} -MaxEvents 5 | Format-List TimeCreated, Message
+```
+
+## Error codes
+
+| Code | wusa exit | Meaning | Fix | Script | |
+|---|---|---|---|---|---|
+| `0x80240017` | −2145124329 | `wusa` says *not applicable*, although the package matches OS and architecture | On 2016, install the servicing stack first. Expand the `.msu` and add the inner `.cab` with `dism /Online /Add-Package` (≈ 55 min on 2016). `Update-IISServer.ps1` falls back to this by itself. A restart did not change the result. | advises | seen |
+| `0x80240016` | −2145124330 | Install not allowed: servicing busy, restart pending, or the RMM's own patch policy installing at the same time | Restart, pause the RMM patch policy for the host, run again. DISM fallback also works. | advises | seen |
+| `0x80240009` | −2145124343 | Another installation is in progress. Seen after `wusa` was killed mid-install. | Let it finish. Restart (≈ 15 min in *Getting Windows ready*), then run again. Never kill `wusa`. | advises, never kills `wusa` | seen |
+| `0x80073701` | 14081 | Component store damaged (`ERROR_SXS_ASSEMBLY_MISSING`) | `DISM /Online /Cleanup-Image /RestoreHealth`, then `sfc /scannow`, then install again. `Update-IISServer.ps1` repairs and retries once. | repairs | seen |
+| `0x80070776` | | CBS worker session failed, in `CBS.log` next to failed `wusa` runs | Restart and run again | advises | seen |
+| `0x80070032` | | An `.msu` was passed to `Add-WindowsPackage` or DISM, which only take `.cab` on 2016–2022 | `expand.exe -F:*.cab <msu> <dir>`, add the `.cab` | advises | seen |
+| `0x80073712` | | Component store corrupt | As `0x80073701` | repairs | expected |
+| `0x800f081f` | | RestoreHealth cannot find source files | `-Source wim:D:\sources\install.wim:<index>` from an ISO of the *same build*, with `/LimitAccess` | repairs with `-Source` | expected |
+| `0x800f0831` | | A previous update is missing from the store | RestoreHealth, then install the latest cumulative update | repairs | expected |
+| `0x80070490` | | Element not found in the component store | RestoreHealth | repairs | expected |
+| `0x800f0922` | | Update could not be committed: servicing stack, too small System Reserved partition, or a pending restart | Restart. On 2016, install the latest servicing stack first. | advises | expected |
+| `0x80070002`, `0x80070003` | | File or path missing in the update cache | Reset the update components (rename `SoftwareDistribution` and `catroot2`) | repairs | expected |
+| `0x8024a105`, `0x80246007` | | Update agent in a bad state, or an incomplete download | Reset the update components | repairs | expected |
+| `0x80070070` | | Disk full | `DISM /StartComponentCleanup`, clear the download cache and old temp files; updates want ≥ 10 GB free | repairs | expected |
+| `0x80072efe`, `0x80072ee2`, `0x8024402c` | | No connection to Microsoft Update: dropped, timed out or name not resolved | Check DNS, `netsh winhttp show proxy` and the firewall. `Update-IISServer.ps1` downloads from the Update Catalog, so it needs the same access. | advises | expected |
+
+## Result lines and situations without a code
+
+| What you see | Cause | Fix | |
+|---|---|---|---|
+| `FAILED: wusa already running` | Two runs on the same host, from two people or two RMM jobs | One run per host. Agree who runs what, wait, restart, run once. | seen |
+| `FAILED: servicing in progress (TiWorker is working)` | An installation or cleanup is still running | Wait. An *idle* `TiWorker` does not block; the scripts measure CPU over 5 s. | seen |
+| `REBOOT PENDING` again and again | The restart was not done, or a previous update needs a second one | Restart, run, restart, run. A 2016 host can need three runs: SSU and CU, .NET, then verify and rotate keys. | seen |
+| DISM progress at 1 % for over 10 minutes | Normal. Progress is per package file and moves in steps. | Watch `TiWorker` CPU time and new `CBS.log` lines instead of the bar. | seen |
+| `SKIPPED: no IIS` reported as success in the RMM | Exit 0 by design, but the .NET update may still be missing | Run with `-IncludeNonIIS`. Read the result line, not the job status. | seen |
+| `SKIPPED: unsupported OS` on 2012 / 2012 R2 | Microsoft lists no update for these versions | Not patchable: isolate from the internet or migrate | seen |
+| RMM shows *Failed OS patch* for an older cumulative update | A monthly CU failed and every month since is missing | Do not retry the old one. The latest CU contains it; install that. Fix the cause first with `Repair-WindowsUpdate.ps1`. | seen |
+| RMM inventory says the update or IIS is missing after patching | The inventory is from before the patch | Run a patch scan in the RMM, then export again | seen |
+| Users cannot sign in, RD Gateway refuses connections after patching | Broken secure channel to the domain (`Test-ComputerSecureChannel` = `False`, `nltest /sc_verify` = `ERROR_ACCESS_DENIED`), not the patch | `Test-ComputerSecureChannel -Repair -Credential <domain account>`; a local admin cannot. Restart the Gateway service, look for event 401. Check this before rolling back. | seen; script advises |
+| ViewState MAC errors, users signed out after key rotation | Expected effect of new machine keys | Reload the page, sign in again. Web farms need the same keys on every node. | seen |
+| An old copy of the script on the host behaves differently | Copies left in `C:\Temp` from earlier rounds | Run from the RMM library, delete old copies | seen |
+
+## Not a fix
+
+Rotating the machine keys and patching do not remove an attacker who already
+got in. Run an intrusion check on every host that was exposed before it was
+patched.
