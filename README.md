@@ -1,31 +1,35 @@
+<div align="center">
+
 # nemesiis-toolkit
 
-A field kit for getting Windows Server patched against the December 2026 IIS
-and .NET Framework vulnerabilities (CVE-2026-105519, CVE-2026-142748,
-"NemesIIS"), and for getting past the errors that stop updates from installing.
+**Field kit for getting Windows patched against NemesIIS**
+
+A repair script for Windows Update, a catalog of every error met during the
+response and a runbook — December 2026.
+
+![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
+![Windows Server](https://img.shields.io/badge/Windows%20Server-2016%20%7C%202019%20%7C%202022%20%7C%202025-0078D4?logo=windows&logoColor=white)
+![CVE](https://img.shields.io/badge/CVE-2026--105519%20%7C%202026--142748-B60205)
+![Tests](https://img.shields.io/badge/Pester-46%20tests-brightgreen)
+![Status](https://img.shields.io/badge/status-field%20kit-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+[Quick start](#quick-start) ·
+[Symptoms](#which-tool-for-which-symptom) ·
+[Repair script](#repair-windowsupdateps1) ·
+[Monitoring](#following-a-long-repair) ·
+[Errors](docs/errors.md) ·
+[Runbook](docs/runbook.md) ·
+[Tests](#tests) ·
+[Limits](#known-limits)
+
+</div>
 
 The patching itself is done by
 [`Update-IISServer.ps1`](https://github.com/pipebreak33/iis-nemesiis-response)
 in the companion repository, which also covers the background and the
-results. This repository holds what is needed around it.
-
-## Contents
-
-1. [What is in the repository](#what-is-in-the-repository)
-2. [Quick start](#quick-start)
-3. [Which tool for which symptom](#which-tool-for-which-symptom)
-4. [Repair-WindowsUpdate.ps1](#repair-windowsupdateps1)
-   - [What it checks](#what-it-checks)
-   - [What it repairs](#what-it-repairs)
-   - [What it never does](#what-it-never-does)
-   - [Result line and exit codes](#result-line-and-exit-codes)
-   - [Parameters](#parameters)
-   - [Repairing from an ISO](#repairing-from-an-iso)
-5. [Following a long repair](#following-a-long-repair)
-6. [Error catalog and runbook](#error-catalog-and-runbook)
-7. [Tests](#tests)
-8. [Known limits](#known-limits)
-9. [Disclaimer and license](#disclaimer-and-license)
+results. This repository holds what is needed around it: when an update does
+not install, start here.
 
 ## What is in the repository
 
