@@ -64,6 +64,68 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
 | ViewState MAC errors, users signed out after key rotation | Expected effect of new machine keys | Reload the page, sign in again. Web farms need the same keys on every node. | seen |
 | An old copy of the script on the host behaves differently | Copies left in `C:\Temp` from earlier rounds | Run from the RMM library, delete old copies | seen |
 
+## Worked example: "Failed OS patch" on a host that was patched
+
+A Server 2016 domain controller showed *Failed OS patch* for an old
+cumulative update in the RMM, with hundreds of open vulnerabilities and a last
+patch scan six weeks back. What was really going on, in the order it was found:
+
+1. **The host was patched.** UBR `9784` and `Get-HotFix -Id KB5143581` showed
+   the December update, installed by `Update-IISServer.ps1` through `wusa` and
+   DISM, which do not need the Windows Update service. The RMM finding was stale.
+2. **Windows Update had been dead for a month.** The disk had filled up; the
+   update database logged `0xC8000710` and `0xC80001FE` and was then lost
+   (`DataStore.edb` missing). The service stopped at start with *The specified
+   path is invalid* (event 7023). Every RMM scan and install since failed
+   silently.
+3. **The first repair attempt waited 20 minutes for nothing.** RestoreHealth
+   tried to reach Windows Update (`0x80080005` every 2 minutes) and ended with
+   `0x800f0906`.
+4. **A restart, then `-ResetComponents`, fixed it.** Windows built a new
+   database, the service started, and the first scan found 13 updates.
+5. **The component store is still not clean.** 14 damaged Defender files from
+   the original release are not on Windows Update (`0x800f0805`, then
+   `0x800f081f`). They need an ISO; patching is not affected.
+6. **Two side findings:** printer drivers kept a file rename queued after every
+   start (not a servicing restart), and the print spooler ran on a domain
+   controller.
+
+What to run, in order:
+
+```powershell
+# Is it patched? Build and the update itself
+(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR
+Get-HotFix -Id KB5143581
+
+# Does Windows Update work? Last scans, the database, the service
+Get-WinEvent -LogName Microsoft-Windows-WindowsUpdateClient/Operational -MaxEvents 5 | Format-Table TimeCreated, Id, Message -Wrap
+Get-ChildItem C:\Windows\SoftwareDistribution\DataStore | Select-Object Name, Length
+Start-Service wuauserv; Get-Service wuauserv
+
+# Repair: diagnose, then repair (restart first if it says REBOOT PENDING)
+.\Repair-WindowsUpdate.ps1
+.\Repair-WindowsUpdate.ps1 -Apply
+
+# After the repair: what is pending (reads only, installs nothing). Online = $false
+# answers from the last scan in seconds; an online search can take 10+ minutes
+$q = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); $q.Online = $false
+$s = $q.Search("IsInstalled=0 and IsHidden=0").Updates
+$s | ForEach-Object { '{0,-10} {1}' -f ($_.KBArticleIDs -join ','), $_.Title }
+
+# NemesIIS itself: verify only
+.\Update-IISServer.ps1 -IncludeNonIIS -WhatIf
+```
+
+Then run a patch scan in the RMM; its findings stay stale until it does.
+
+Following a long DISM run: watch `TiWorker` CPU time and the last line of
+`CBS.log`, not the progress bar. This loop prints a line only when one of
+them changes and stops when `TiWorker` exits:
+
+```powershell
+$last = ''; while ($p = Get-Process TiWorker -ErrorAction SilentlyContinue) { $l = (Get-Content C:\Windows\Logs\CBS\CBS.log -Tail 1) -replace '^(\S+ \S+), \w+\s+(\w+)\s+', '$1 $2 '; $s = '{0,5} s  {1}' -f [int]$p.CPU, $l.Substring(0, [Math]::Min(110, $l.Length)); if ($s -ne $last) { '{0:HH:mm:ss}  {1}' -f (Get-Date), $s; $last = $s }; Start-Sleep 3 }; 'TiWorker done ' + (Get-Date -Format HH:mm:ss)
+```
+
 ## Not a fix
 
 Rotating the machine keys and patching do not remove an attacker who already
