@@ -86,6 +86,11 @@ Get-WindowsImage -ImagePath D:\sources\install.wim   # find the index of your ed
 .\Repair-WindowsUpdate.ps1 -Apply -Source wim:D:\sources\install.wim:2
 ```
 
+With `-Apply` the script waits for a running DISM or a working `TiWorker`
+(`-WaitMinutes`, default 60; never stops them); a running `wusa` gives `FAILED`
+at once. Set the RMM script timeout to `-WaitMinutes` plus 90 minutes (default
+150 minutes).
+
 `FIXED` means run step 2 again (restart first if it says so). `NEEDS ACTION`
 names what you have to do by hand: network access, the secure channel or the
 servicing stack.
@@ -128,7 +133,7 @@ Run as System. Two presets per script are enough:
 | Update-IISServer | Dry run | `-IncludeNonIIS -RotateKeys -CustomField iisPatchStatus -WhatIf` |
 | Update-IISServer | Live | `-IncludeNonIIS -RotateKeys -CustomField iisPatchStatus` |
 | Repair-WindowsUpdate | Diagnose | `-CustomField iisPatchStatus` |
-| Repair-WindowsUpdate | Repair | `-Apply -CustomField iisPatchStatus` |
+| Repair-WindowsUpdate | Repair | `-Apply -CustomField iisPatchStatus` (script timeout 150 min, or `-WaitMinutes` + 90) |
 
 Exit code 1 only for `FAILED` (and `NEEDS ACTION` from the repair script), so
 `SKIPPED` and `REBOOT PENDING` show as success in the RMM. Read the custom

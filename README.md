@@ -10,7 +10,7 @@ response and a runbook — December 2026.
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
 ![Windows Server](https://img.shields.io/badge/Windows%20Server-2016%20%7C%202019%20%7C%202022%20%7C%202025-0078D4?logo=windows&logoColor=white)
 ![CVE](https://img.shields.io/badge/CVE-2026--105519%20%7C%202026--142748-B60205)
-![Tests](https://img.shields.io/badge/Pester-59%20tests-brightgreen)
+![Tests](https://img.shields.io/badge/Pester-81%20tests-brightgreen)
 ![Status](https://img.shields.io/badge/status-field%20kit-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -92,13 +92,19 @@ URL instead of `main`.
 - **The component store.** Whether `DISM /CheckHealth` reports damage.
 - **Errors that are history.** An error for an update that is installed now is
   shown as a note and ignored.
-- **The Windows Update service.** Whether it has failed to start in the last
-  day (events 7023, 7024, 7031), and whether its database `DataStore.edb` is
-  missing.
+- **The Windows Update service.** Dry run: whether it has failed to start
+  (events 7023, 7024, 7031) since the last reset, at most the last day, and
+  nothing is started. With `-Apply` it starts the service to test it live. A
+  missing database `DataStore.edb` and a disabled service are detected in both
+  modes; the reset sets a disabled service to manual.
+- **Errors that are history, part 2.** Errors older than the last component
+  reset are ignored, and so are scan errors older than the last good scan.
+  Store codes from `CBS.log` only count while `DISM /CheckHealth` still
+  reports damage.
 - **Pending restarts.** The servicing and Windows Update flags. File renames
   that drivers leave queued are shown as a note and do not block.
 - **The secure channel to the domain** on member servers.
-- **Server 2016 without the December servicing stack.**
+- **Server 2016 without servicing stack KB5134638.**
 
 Each code is matched against the [error catalog](docs/errors.md), which gives
 the cause and the repair.
@@ -110,7 +116,7 @@ Repairs run in this order, and only when a finding calls for them:
 | Repair | When | What it does |
 |---|---|---|
 | Disk cleanup | Less than 10 GB free, or `0x80070070` | `DISM /StartComponentCleanup` (without `/ResetBase`, so updates can still be uninstalled), then clears the download cache and temp files older than 7 days |
-| Component reset | The Windows Update service does not start or its database is missing; `0xC8000710`, `0xC80001FE`, `0x80070002`, `0x80070003`, `0x8024a105`, `0x80246007`; or `-ResetComponents` | Stops the update services, renames `SoftwareDistribution` and `catroot2`, starts the services again and checks that `wuauserv` runs |
+| Component reset | The Windows Update service does not start, is disabled or its database is missing; `0x80240032`, `0xC8000710`, `0xC80001FE`, `0x80070002`, `0x80070003`, `0x8024a105`, `0x80246007`; or `-ResetComponents` | Stops the update services, renames `SoftwareDistribution` and `catroot2`, starts the services again and checks that `wuauserv` runs |
 | Component store repair | `0x80073701`, `0x80073712`, `0x800f081f`, `0x800f0831`, `0x80070490`; CheckHealth reports damage; or `-RepairComponentStore` | `DISM /RestoreHealth` (with `-Source` and `/LimitAccess` if given), then `sfc /scannow` |
 
 The reset comes before the store repair on purpose: RestoreHealth downloads
@@ -120,8 +126,10 @@ wait for about 20 minutes and then fail with `0x800f0906`.
 ### What it never does
 
 - **Restart the server.** It tells you when a restart is needed.
-- **Interrupt a running installation.** It waits while `wusa`, DISM or a
-  working `TiWorker` is running. Killing an installation during the response
+- **Interrupt a running installation.** A running `wusa` gives `FAILED` at
+  once. Only a DISM or a working `TiWorker` is waited for, and only with
+  `-Apply` (`-WaitMinutes`, default 60); a dry run just notes it. Set the RMM
+  script timeout to `-WaitMinutes` plus 90 minutes (default 150). Killing an installation during the response
   left `0x80240009` and a 15-minute restart.
 - **Fix what needs a person.** That covers network access to Microsoft
   Update, a broken secure channel (repairing it needs a domain account), and
@@ -228,7 +236,7 @@ means, and four RMM presets.
 Invoke-Pester ./tests
 ```
 
-53 tests. Windows-only commands are stubbed, so the tests also run on macOS
+81 tests. Windows-only commands are stubbed, so the tests also run on macOS
 and Linux. They cover:
 
 - the error mapping and the order of repairs, and ignoring errors for updates that are installed since;

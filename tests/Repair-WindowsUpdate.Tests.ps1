@@ -1,12 +1,15 @@
 # Pester 5+ tests for Repair-WindowsUpdate.ps1. Run on any OS: Windows-only
 # commands are stubbed, nothing touches the machine.
 #   Invoke-Pester ./tests
+#
+# Author:  André
+# Created: 2026-12-17
 
 BeforeAll {
     $script:ScriptPath = Join-Path $PSScriptRoot '..\scripts\Repair-WindowsUpdate.ps1'
 
     # Stubs so the script can be dot-sourced and mocked outside Windows
-    foreach ($name in 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set', 'Get-Service', 'Start-Service', 'Set-Service') {
+    foreach ($name in 'Get-CimInstance', 'Test-ComputerSecureChannel', 'Get-HotFix', 'Ninja-Property-Set', 'Get-Service', 'Start-Service', 'Stop-Service', 'Set-Service') {
         if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
             New-Item "function:global:$name" -Value { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Rest) } -Force | Out-Null
         }
@@ -21,7 +24,7 @@ BeforeAll {
         param([hashtable]$Override = @{})
         $s = [ordered]@{
             Build = 17763; Ubr = 9625; WusaRunning = $false; WusaHung = $null; ServicingBusy = $false
-            RebootPending = $false; FreeGB = 40; Errors = @(); Store = 'healthy'; WuService = 'ok'; SecureChannel = 'ok'
+            RebootPending = $false; LastReset = $null; LastScanOk = $null; FreeGB = 40; Errors = @(); Store = 'healthy'; WuService = 'ok'; SecureChannel = 'ok'
         }
         foreach ($k in $Override.Keys) { $s[$k] = $Override[$k] }
         [pscustomobject]$s
@@ -103,6 +106,28 @@ Describe 'Get-Findings' {
         (Get-Findings (New-State @{ Build = 14393; Ubr = 9784 })).Count | Should -Be 0
     }
 
+    It 'ignores a scan error older than the last component reset' {
+        $f = Get-Findings (New-State @{ LastReset = (Get-Date).AddDays(-1); Errors = @(New-Err '0x80240032' -DaysAgo 3 -From 'scan') })
+        $f.Count | Should -Be 0
+        $script:Resolved | Should -Contain '0x80240032'
+    }
+    It 'keeps an error that is newer than the last component reset' {
+        $f = Get-Findings (New-State @{ LastReset = (Get-Date).AddDays(-3); Errors = @(New-Err '0x80240032' -DaysAgo 1 -From 'scan') })
+        $f[0].Action | Should -Be 'Reset'
+    }
+    It 'ignores a scan error older than the last successful scan' {
+        $f = Get-Findings (New-State @{ LastScanOk = (Get-Date).AddHours(-1); Errors = @(New-Err '0xc80001fe' -DaysAgo 2 -From 'scan') })
+        $f.Count | Should -Be 0
+    }
+    It 'gives no store action for a CBS.log code while the store is healthy' {
+        $f = Get-Findings (New-State @{ Store = 'healthy'; Errors = @(New-Err '0x80073701' -From 'CBS.log') })
+        @($f | Where-Object Action -eq 'Store').Count | Should -Be 0
+    }
+    It 'keeps a CBS.log store code while the store is damaged' {
+        $f = Get-Findings (New-State @{ Store = 'corrupt'; Errors = @(New-Err '0x80073701' -From 'CBS.log') })
+        @($f | Where-Object Action -eq 'Store').Count | Should -BeGreaterThan 0
+    }
+
     It 'adds forced repairs from the switches' {
         $ResetComponents = $true
         $RepairComponentStore = $true
@@ -131,6 +156,74 @@ Describe 'Test-ServicingBusy' {
         Mock Get-Process { [pscustomobject]@{ Name = 'TiWorker'; CPU = 556 } } -ParameterFilter { $Name -contains 'TiWorker' }
         Mock Start-Sleep {}
         Test-ServicingBusy | Should -BeFalse
+    }
+}
+
+Describe 'Wait-ServicingIdle' {
+    BeforeEach { Mock Start-Sleep {}; Mock Write-Step {}; Mock Get-ServicingActivity { 'DISM' } }
+    It 'returns true once servicing goes idle after a while' {
+        $script:polls = 0
+        Mock Test-ServicingBusy { $script:polls++; $script:polls -le 3 }
+        Wait-ServicingIdle -Minutes 10 | Should -BeTrue
+        Should -Invoke Start-Sleep -Times 3
+    }
+    It 'returns false at the deadline' {
+        $script:clock = Get-Date
+        Mock Get-Date { $script:clock = $script:clock.AddMinutes(1); $script:clock }
+        Mock Test-ServicingBusy { $true }
+        Wait-ServicingIdle -Minutes 3 | Should -BeFalse
+    }
+}
+
+Describe 'Get-LastReset' {
+    BeforeEach { $script:savedWindir = $env:windir; $env:windir = $TestDrive }
+    AfterEach { $env:windir = $script:savedWindir; Get-ChildItem $TestDrive -Filter 'SoftwareDistribution.bak-*' | Remove-Item -Recurse -Force }
+    It 'takes the newest stamp from the renamed folders' {
+        foreach ($n in 'SoftwareDistribution.bak-202612010900', 'SoftwareDistribution.bak-202612171430-1') {
+            New-Item (Join-Path $TestDrive $n) -ItemType Directory | Out-Null
+        }
+        Get-LastReset | Should -Be ([datetime]'2026-12-17 14:30')
+    }
+    It 'is empty without a reset' {
+        Get-LastReset | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Set-UpdateServices' {
+    It 'leaves msiserver alone' {
+        Mock Stop-Service {}
+        Mock Start-Service {}
+        Set-UpdateServices Stop
+        Should -Invoke Stop-Service -Times 3
+        Should -Invoke Stop-Service -Times 0 -ParameterFilter { $Name -eq 'msiserver' }
+    }
+}
+
+Describe 'Invoke-Cleanup' {
+    BeforeEach {
+        $script:savedWindir = $env:windir; $env:windir = $TestDrive
+        Mock Write-Step {}
+        Mock Set-UpdateServices {}
+        Mock Invoke-Dism { [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        $MinFreeGB = 10
+    }
+    AfterEach { $env:windir = $script:savedWindir }
+    It 'restarts the services in finally, also when removal fails' {
+        Mock Get-FreeSpaceGB { 20 }
+        Mock Get-ChildItem { throw 'boom' }
+        { Invoke-Cleanup } | Should -Throw
+        Should -Invoke Set-UpdateServices -Times 1 -ParameterFilter { $To -eq 'Start' }
+    }
+    It 'restarts the services after a normal run' {
+        Mock Get-FreeSpaceGB { 20 }
+        { Invoke-Cleanup } | Should -Not -Throw
+        Should -Invoke Set-UpdateServices -Times 1 -ParameterFilter { $To -eq 'Stop' }
+        Should -Invoke Set-UpdateServices -Times 1 -ParameterFilter { $To -eq 'Start' }
+    }
+    It 'throws when still below the free space limit' {
+        Mock Get-FreeSpaceGB { 3 }
+        { Invoke-Cleanup } | Should -Throw '*still only 3 GB free*'
+        Should -Invoke Set-UpdateServices -Times 1 -ParameterFilter { $To -eq 'Start' }
     }
 }
 
@@ -168,20 +261,54 @@ Describe 'Get-UpdateServiceState' {
     It 'reports a missing update database' {
         Get-UpdateServiceState | Should -Be 'database missing'
     }
-    It 'reports a service that fails to start now' {
+    It 'reports a service that fails to start now with -Apply' {
+        $Apply = $true
         New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
         Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' } }
         Mock Start-Service { throw 'Service cannot be started' }
         Get-UpdateServiceState | Should -Be 'fails to start'
     }
-    It 'is ok when a stopped service starts (old failures are history)' {
+    It 'is ok with -Apply when a stopped service starts (old failures are history)' {
+        $Apply = $true
         New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
         Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' } }
         Mock Start-Service { }
         Get-UpdateServiceState | Should -Be 'ok'
         Should -Invoke Start-Service -Times 1
     }
+    Context 'dry run' {
+        BeforeEach {
+            New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
+            Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' } }
+            Mock Start-Service { }
+        }
+        It 'never starts the service and reports a recent start failure from the log' {
+            $Apply = $false
+            Mock Get-WinEvent { [pscustomobject]@{ Id = 7023; Message = 'The Windows Update service terminated with the following error: The specified path is invalid.' } }
+            Get-UpdateServiceState | Should -Be 'fails to start'
+            Should -Invoke Start-Service -Times 0
+        }
+        It 'is ok without start failures in the log' {
+            $Apply = $false
+            Mock Get-WinEvent { throw 'No events were found' }
+            Get-UpdateServiceState | Should -Be 'ok'
+            Should -Invoke Start-Service -Times 0
+        }
+        It 'only looks at events since the last reset' {
+            $Apply = $false
+            $reset = (Get-Date).AddHours(-2)
+            Mock Get-WinEvent { throw 'No events were found' }
+            Get-UpdateServiceState -LastReset $reset | Should -Be 'ok'
+            Should -Invoke Get-WinEvent -ParameterFilter { $FilterHashtable.StartTime -eq $reset }
+        }
+        It 'still detects a disabled service' {
+            $Apply = $false
+            Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Disabled' } }
+            Get-UpdateServiceState | Should -Be 'disabled'
+        }
+    }
     It 'reports a disabled service without starting it' {
+        $Apply = $true
         New-Item (Join-Path $TestDrive 'SoftwareDistribution/DataStore/DataStore.edb') -ItemType File -Force | Out-Null
         Mock Get-Service { [pscustomobject]@{ Status = 'Stopped'; StartType = 'Disabled' } }
         Mock Start-Service { }
@@ -390,6 +517,47 @@ Describe 'Invoke-Main' {
         Mock Wait-ServicingIdle { $false }
         $Apply = $true; $WaitMinutes = 60
         (Get-Result)[0] | Should -Match '^FAILED: servicing still busy after 60 min'
+    }
+    It 'waits again when servicing is busy again after the reread' {
+        $script:reads = 0
+        Mock Get-ServerState { $script:reads++; New-State @{ ServicingBusy = ($script:reads -le 2); Errors = @(New-Err '0x80073701') } }
+        Mock Get-ServicingActivity { 'DISM since 20:31' }
+        Mock Wait-ServicingIdle { $true }
+        $Apply = $true; $WaitMinutes = 60
+        (Get-Result)[0] | Should -Match '^FIXED'
+        Should -Invoke Wait-ServicingIdle -Times 2
+    }
+    It 'gives up when servicing is busy again and the deadline has passed' {
+        Mock Get-ServerState { New-State @{ ServicingBusy = $true } }
+        Mock Get-ServicingActivity { 'DISM' }
+        $script:waits = 0
+        Mock Wait-ServicingIdle { $script:waits++; $true }
+        Mock Get-Date { [datetime]::Now.AddMinutes(5 * $script:waits) }
+        $Apply = $true; $WaitMinutes = 7
+        (Get-Result)[0] | Should -Match '^FAILED: servicing still busy after 7 min'
+    }
+    It 'stops when wusa shows up while waiting' {
+        $script:reads = 0
+        Mock Get-ServerState { $script:reads++; if ($script:reads -eq 1) { New-State @{ ServicingBusy = $true } } else { New-State @{ WusaRunning = $true } } }
+        Mock Get-ServicingActivity { 'DISM' }
+        Mock Wait-ServicingIdle { $true }
+        $Apply = $true; $WaitMinutes = 60
+        (Get-Result)[0] | Should -Match '^FAILED: wusa is installing'
+    }
+    It 'reports a pending restart at once, without waiting for servicing' {
+        Mock Get-ServerState { New-State @{ RebootPending = $true; ServicingBusy = $true } }
+        Mock Wait-ServicingIdle { $true }
+        $Apply = $true; $WaitMinutes = 60
+        (Get-Result)[0] | Should -Match '^REBOOT PENDING'
+        Should -Invoke Wait-ServicingIdle -Times 0
+    }
+    It 'reports OK after a fix: errors older than the reset no longer repeat it' {
+        $reset = (Get-Date).AddHours(-1)
+        Mock Get-ServerState { New-State @{ LastReset = $reset; Errors = @((New-Err '0x80240032' -DaysAgo 2 -From 'scan'), (New-Err '0x80073701' -DaysAgo 2 -From 'CBS.log')) } }
+        $Apply = $true
+        (Get-Result)[0] | Should -Match '^OK:'
+        Should -Invoke Invoke-ComponentReset -Times 0
+        Should -Invoke Invoke-StoreRepair -Times 0
     }
     It 'does not wait in a dry run' {
         Mock Get-ServerState { New-State @{ ServicingBusy = $true; Errors = @(New-Err '0x80073701') } }

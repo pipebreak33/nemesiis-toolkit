@@ -46,7 +46,7 @@
 .PARAMETER WaitMinutes
     With -Apply: how long to wait for a running DISM or a working TiWorker,
     for example an earlier repair, before giving up. Default 60, 0 = do not
-    wait. Set the RMM script timeout above this plus 30 minutes for the repair.
+    wait. Set the RMM script timeout to this plus 90 minutes (default 150).
 .PARAMETER CustomField
     Optional NinjaOne text custom field that receives the result line.
 .EXAMPLE
@@ -80,7 +80,7 @@ $Catalog = [ordered]@{
     '0x80073701' = @{ Action = 'Store';   Cause = 'component store damaged (ERROR_SXS_ASSEMBLY_MISSING)' }
     '0x80073712' = @{ Action = 'Store';   Cause = 'component store damaged (ERROR_SXS_COMPONENT_STORE_CORRUPT)' }
     '0x800f081f' = @{ Action = 'Store';   Cause = 'repair source files not found (CBS_E_SOURCE_MISSING)'; Hint = 'use -Source with an ISO of the same edition and language; Windows Update does not carry every original file' }
-    '0x800f0805' = @{ Action = '';        Cause = 'Windows Update has no repair payload for a damaged component (often Defender files from the original 2016 release)'; Hint = 'use -Source with an ISO of the same edition and language' }
+    '0x800f0805' = @{ Action = '';        Cause = 'the update package was not a valid CSI update (CBS_E_INVALID_PACKAGE), seen when Windows Update has no repair payload for a damaged component (often Defender files from the original 2016 release)'; Hint = 'use -Source with an ISO of the same edition and language' }
     '0x800f0831' = @{ Action = 'Store';   Cause = 'a previous update is missing from the component store' }
     '0x80070490' = @{ Action = 'Store';   Cause = 'element not found in the component store' }
     '0x80070002' = @{ Action = 'Reset';   Cause = 'file not found in the update cache' }
@@ -97,7 +97,7 @@ $Catalog = [ordered]@{
     '0x80240009' = @{ Action = '';        Cause = 'another installation is in progress'; Hint = 'let it finish, restart, run again; never stop wusa half way' }
     '0x80240016' = @{ Action = '';        Cause = 'install not allowed: servicing busy, restart pending or the RMM patch policy running'; Hint = 'restart, pause the RMM patch policy, run again' }
     '0x80240017' = @{ Action = '';        Cause = 'wusa says not applicable'; Hint = 'on 2016 install the servicing stack first; install the .cab with DISM (Update-IISServer.ps1 does)' }
-    '0x80070776' = @{ Action = '';        Cause = 'CBS worker session failed'; Hint = 'restart and run again' }
+    '0x80070776' = @{ Action = '';        Cause = 'the object exporter specified was not found (Win32 1910, OR_INVALID_OXID), seen in CBS.log next to failed wusa runs'; Hint = 'restart and run again' }
     '0x800706be' = @{ Action = '';        Cause = 'RPC call failed: the installer lost its connection to the update service, e.g. a restart or service crash mid-install'; Hint = 'restart and run the update again; if it repeats, run with -ResetComponents' }
     '0x800f0922' = @{ Action = '';        Cause = 'update could not be committed: servicing stack, System Reserved partition or a pending restart'; Hint = 'restart; on 2016 install the latest servicing stack first' }
     '0x80070032' = @{ Action = '';        Cause = 'an .msu was passed to DISM or Add-WindowsPackage'; Hint = 'expand the .msu and add the inner .cab' }
@@ -205,6 +205,22 @@ function Get-WusaHang {
     [pscustomobject]@{ Id = $w.Id; Started = $w.StartTime }
 }
 
+function Get-LastReset {
+    # Time of the newest component reset, from the stamp in the renamed folder
+    # (a rename keeps the old creation time). $null if there was none.
+    $times = foreach ($d in (Get-ChildItem $env:windir -Directory -Filter 'SoftwareDistribution.bak-*' -ErrorAction SilentlyContinue)) {
+        $m = [regex]::Match($d.Name, '\.bak-(\d{12})')
+        if ($m.Success) { [datetime]::ParseExact($m.Groups[1].Value, 'yyyyMMddHHmm', $null) }
+    }
+    $times | Sort-Object -Descending | Select-Object -First 1
+}
+
+function Get-LastScanSuccess {
+    # Event 26 in the client's Operational log = a scan that succeeded
+    try { (Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = 26 } -MaxEvents 1 -ErrorAction Stop).TimeCreated }
+    catch { }  # no matching events also lands here
+}
+
 function Get-FreeSpaceGB {
     $drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
     return [math]::Round($drive.FreeSpace / 1GB, 1)
@@ -266,6 +282,7 @@ function Test-ComponentStore {
 }
 
 function Get-UpdateServiceState {
+    param($LastReset)
     # The update database (DataStore.edb) can be lost after a full disk; the
     # service then stops at start with "The specified path is invalid".
     $store = Join-Path $env:windir 'SoftwareDistribution\DataStore'
@@ -274,10 +291,21 @@ function Get-UpdateServiceState {
     if (-not $svc) { return 'ok' }
     if ("$($svc.StartType)" -eq 'Disabled') { return 'disabled' }
     if ("$($svc.Status)" -eq 'Running') { return 'ok' }
-    # Test it live: old start failures in the event log may predate a reset.
-    # Starting is harmless, Windows starts the service on demand anyway.
-    try { Start-Service wuauserv -ErrorAction Stop; return 'ok' }
-    catch { return 'fails to start' }
+    # Live test only with -Apply: old start failures in the event log may
+    # predate a reset, but a dry run must not start anything.
+    if ($Apply) {
+        try { Start-Service wuauserv -ErrorAction Stop; return 'ok' }
+        catch { return 'fails to start' }
+    }
+    $since = (Get-Date).AddDays(-1)
+    if ($LastReset -and $LastReset -gt $since) { $since = $LastReset }
+    try {
+        $failed = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7023, 7024, 7031; StartTime = $since } -ErrorAction Stop |
+            Where-Object Message -match 'Windows Update')
+    }
+    catch { $failed = @() }  # no matching events also lands here
+    if ($failed.Count) { return 'fails to start' }
+    return 'ok'
 }
 
 function Get-SecureChannelState {
@@ -289,6 +317,7 @@ function Get-SecureChannelState {
 }
 
 function Get-ServerState {
+    $lastReset = Get-LastReset
     $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     [pscustomobject]@{
         Build         = [int]$cv.CurrentBuildNumber
@@ -301,7 +330,9 @@ function Get-ServerState {
         FreeGB        = Get-FreeSpaceGB
         Errors        = @(Get-UpdateErrors -Days $Days) + @(Get-CbsErrors -Days $Days)
         Store         = Test-ComponentStore
-        WuService     = Get-UpdateServiceState
+        WuService     = Get-UpdateServiceState -LastReset $lastReset
+        LastReset     = $lastReset
+        LastScanOk    = Get-LastScanSuccess
         SecureChannel = Get-SecureChannelState
     }
 }
@@ -320,9 +351,18 @@ function Get-Findings {
             if (-not $script:Resolved.Contains("$($e.Code) $($e.Kb)")) { $script:Resolved.Add("$($e.Code) $($e.Kb)") }
             continue
         }
+        $known = $Catalog[$e.Code]
+        # Older than the last component reset or the last good scan: history.
+        # CBS.log store codes only count while CheckHealth still finds damage.
+        $old = ($State.LastReset -and $e.Time -lt $State.LastReset) -or
+               ($e.From -eq 'scan' -and $State.LastScanOk -and $e.Time -lt $State.LastScanOk) -or
+               ($e.From -eq 'CBS.log' -and $known.Action -eq 'Store' -and $State.Store -eq 'healthy')
+        if ($old) {
+            if (-not $script:Resolved.Contains($e.Code)) { $script:Resolved.Add($e.Code) }
+            continue
+        }
         if ($seen.ContainsKey($e.Code)) { continue }
         $seen[$e.Code] = $true
-        $known = $Catalog[$e.Code]
         $kb = if ($e.Kb) { " $($e.Kb)" } else { '' }
         if ($known) {
             $findings.Add([pscustomobject]@{
@@ -363,7 +403,7 @@ function Get-Findings {
     if ($State.Build -eq 14393 -and $State.Ubr -lt 9784 -and -not (Get-HotFix -Id KB5134638 -ErrorAction SilentlyContinue)) {
         $findings.Add([pscustomobject]@{ Code = 'ssu'; Action = ''
             Hint = 'install servicing stack KB5134638 before the cumulative update (Update-IISServer.ps1 queues it)'
-            Text = "Server 2016 at 14393.$($State.Ubr) without the December servicing stack" })
+            Text = "Server 2016 at 14393.$($State.Ubr) without servicing stack KB5134638" })
     }
     return , $findings
 }
@@ -379,7 +419,8 @@ function Get-Plan {
 
 function Set-UpdateServices {
     param([ValidateSet('Stop', 'Start')][string]$To)
-    $names = 'wuauserv', 'bits', 'cryptsvc', 'msiserver'
+    # msiserver stays: an installer outside Windows Update may be running
+    $names = 'wuauserv', 'bits', 'cryptsvc'
     if ($To -eq 'Stop') { foreach ($n in $names) { Stop-Service $n -Force -ErrorAction SilentlyContinue } }
     else { foreach ($n in 'cryptsvc', 'bits', 'wuauserv') { Start-Service $n -ErrorAction SilentlyContinue } }
 }
@@ -454,6 +495,18 @@ function Invoke-StoreRepair {
 
 # ------------------------------------------------------------------ main
 
+function Assert-NotBlocked {
+    # Ends the run when something else is installing or a restart is due. The
+    # restart check comes before any waiting: a pending restart often has a
+    # working TiWorker that would never finish by itself.
+    param($State)
+    if ($State.WusaHung) {
+        Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0}, then restart and run the update again, or add the update .cab with dism /Online /Add-Package" -f $State.WusaHung.Id, $State.WusaHung.Started) 1
+    }
+    if ($State.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
+    if ($State.RebootPending) { Complete-Run 'REBOOT PENDING: restart first, then run again' }
+}
+
 function Invoke-Main {
     try {
         Write-Step 'reading server state and update errors'
@@ -462,10 +515,7 @@ function Invoke-Main {
             $state.Build, $state.Ubr, $state.FreeGB, $state.Store, $state.SecureChannel, @($state.Errors).Count, $Days)
 
         # Never interfere with an installation that is running
-        if ($state.WusaHung) {
-            Complete-Run ("FAILED: wusa (PID {0}) has waited since {1:HH:mm} with servicing idle; if Get-HotFix does not show the KB, stop it with Stop-Process -Id {0}, then restart and run the update again, or add the update .cab with dism /Online /Add-Package" -f $state.WusaHung.Id, $state.WusaHung.Started) 1
-        }
-        if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
+        Assert-NotBlocked $state
         if ($state.ServicingBusy) {
             $activity = Get-ServicingActivity
             if (-not $Apply) {
@@ -476,12 +526,16 @@ function Invoke-Main {
             }
             else {
                 Write-Step "servicing busy ($activity), most often an earlier repair or update; waiting, never stopping it"
-                if (-not (Wait-ServicingIdle -Minutes $WaitMinutes)) {
-                    Complete-Run "FAILED: servicing still busy after $WaitMinutes min ($(Get-ServicingActivity)), run again later" 1
-                }
-                Write-Step 'servicing idle, reading the state again'
-                $state = Get-ServerState
-                if ($state.WusaRunning) { Complete-Run 'FAILED: wusa is installing, let it finish (do not stop it), then run again' 1 }
+                $deadline = (Get-Date).AddMinutes($WaitMinutes)
+                do {
+                    $left = [int][math]::Ceiling(($deadline - (Get-Date)).TotalMinutes)
+                    if ($left -le 0 -or -not (Wait-ServicingIdle -Minutes $left)) {
+                        Complete-Run "FAILED: servicing still busy after $WaitMinutes min ($(Get-ServicingActivity)), run again later" 1
+                    }
+                    Write-Step 'servicing idle, reading the state again'
+                    $state = Get-ServerState
+                    Assert-NotBlocked $state
+                } while ($state.ServicingBusy)
             }
         }
 
@@ -491,12 +545,11 @@ function Invoke-Main {
             if ($f.Hint) { Write-Step "       -> $($f.Hint)" }
         }
         if ($script:Resolved.Count) {
-            Write-Step "note: ignored $($script:Resolved -join ', '): the update has been installed since"
+            Write-Step "note: ignored $($script:Resolved -join ', '): history (update installed since, or older than the last reset or good scan)"
         }
         $plan = Get-Plan $findings
         $advice = @($findings | Where-Object { -not $_.Action })
 
-        if ($state.RebootPending) { Complete-Run 'REBOOT PENDING: restart first, then run again' }
         if (@($state.FileRenames).Count) {
             $first = @($state.FileRenames)[0]
             Write-Step "note: $(@($state.FileRenames).Count) file rename(s) queued for the next start, e.g. $first; not from Windows Update, does not block"
